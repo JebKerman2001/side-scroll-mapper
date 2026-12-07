@@ -5,7 +5,7 @@
   "invert_fast_scroll": false,
   "app_rules": [
     {
-      "name": "Satisfactory",
+      "name": "Satisfactory (Example)",
       "classes": [
         "steam_app_526870",
         "factorygame",
