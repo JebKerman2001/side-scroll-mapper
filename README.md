@@ -3,15 +3,15 @@
 Per-application horizontal scroll-wheel remapper and PyQt6 configuration GUI for **KDE Plasma 6 (Wayland)**.
 
 Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
-- **Fast vertical scroll** (default `10x` speed) in browsers, file managers, documents, and general apps that do not benefit from horizontal scrolling.
+- **Fast vertical scroll** (default `10x` speed) in browsers, file managers, documents, and general apps.
 - **Native horizontal passthrough** in apps that use side scrolling (video editors, audio/image editors, spreadsheets, code editors, terminals, and web equivalents matched by window title).
-- **Game-specific hotbar switching** (for example, `Alt + Mouse Wheel` in **Satisfactory**).
+- **Custom per-app profiles** (`app_rules`): bind any app or game to **Modifier + Mouse Wheel** (e.g. `Alt + Wheel` for Satisfactory hotbars), **Key Press (Left / Right)** (e.g. `KEY_PAGEUP` / `KEY_PAGEDOWN`, `KEY_LEFTCTRL+KEY_TAB`), custom-speed **Fast Vertical Scroll**, or **Native Side Scroll**.
 
 ## How It Works
 
 1. A lightweight **KWin 6 script** (`kwin-script/`) listens for `workspace.windowActivated` and sends the active window's `resourceClass`, `resourceName`, and `caption` over the session D-Bus (`org.sidescrollmapper.Daemon`).
-2. The **Python `evdev` + `UInput` daemon** (`side-scroll-mapper.py`) grabs the physical mouse, forwards all normal buttons/movement/vertical wheel events untouched, and remaps `REL_HWHEEL` / `REL_HWHEEL_HI_RES` based on the active window's mode.
-3. The **PyQt6 GUI** (`side-scroll-gui.py`) displays live status (service state, active mode, grabbed device, current window), lets you start/stop/restart the service, add the last focused app to passthrough in one click, and edit all rules with instant D-Bus reload.
+2. The **Python `evdev` + `UInput` daemon** (`side-scroll-mapper.py`) grabs the physical mouse, forwards all normal buttons/movement/vertical wheel events untouched, and applies the matching profile or passthrough rule.
+3. The **PyQt6 GUI** (`side-scroll-gui.py`) displays live status (service state, active mode, grabbed device, current window), lets you start/stop/restart the service, add the last focused app as a custom profile or passthrough app in one click, and edit all rules with instant D-Bus reload.
 
 ## Requirements
 
@@ -21,7 +21,7 @@ Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
   - `python3-evdev`
   - `python3-dbus`
   - `python3-gobject`
-  - `python3-pyqt6` (required for the GUI)
+  - `python3-pyqt6` (distro package recommended so Qt6 uses native KDE Plasma 6 Breeze/Union theming instead of a pip wheel's Fusion fallback)
 - Read/write access to your mouse `/dev/input/event*` node (via udev `uaccess` rule) and `/dev/uinput`.
 
 ## Installation
@@ -61,11 +61,14 @@ Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
 Config is stored at `~/.config/side-scroll-mapper/config.json` (created from `config.example.json` on install):
 
 - `device_vendor` / `device_product`: 4-hex-digit USB IDs (e.g. `"248a"`, `"8073"`), or `""` to auto-detect the first mouse advertising `REL_HWHEEL`.
-- `fast_scroll_multiplier`: Vertical scroll multiplier in fast-scroll mode (default `10`).
-- `invert_fast_scroll` / `invert_satisfactory`: Flip scroll direction per mode.
-- `satisfactory_alt_delay_ms` / `satisfactory_alt_hold_ms`: Timing for `KEY_LEFTALT` press-before-wheel and hold duration.
-- `passthrough_classes` / `passthrough_titles`: Case-insensitive substring matches against window class/name and window title.
-- `satisfactory_match`: Window class/title matches for Satisfactory mode.
+- `fast_scroll_multiplier`: Default vertical scroll multiplier (default `10`).
+- `invert_fast_scroll`: Flip default vertical scroll direction.
+- `app_rules`: Ordered list of per-app profiles, each matching `classes` or `titles` and applying one of:
+  - `modifier_wheel` (`modifier`, `delay_ms`, `hold_ms`, `invert`)
+  - `fast_scroll` (`multiplier`, `invert`)
+  - `keys` (`key_left`, `key_right`, e.g. `"KEY_LEFTCTRL+KEY_TAB"`)
+  - `passthrough`
+- `passthrough_classes` / `passthrough_titles`: Case-insensitive substring matches for apps that should keep native horizontal scrolling.
 
 ## Useful Commands
 

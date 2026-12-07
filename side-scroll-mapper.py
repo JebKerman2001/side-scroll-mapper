@@ -21,6 +21,38 @@ INTERFACE_NAME = "org.sidescrollmapper.Daemon"
 VIRTUAL_MOUSE_NAME = "Side Scroll Virtual Mouse"
 VIRTUAL_KEY_NAME = "Side Scroll Virtual Keyboard"
 
+MODIFIER_KEYS = [
+    ecodes.KEY_LEFTALT,
+    ecodes.KEY_LEFTCTRL,
+    ecodes.KEY_LEFTSHIFT,
+    ecodes.KEY_LEFTMETA,
+]
+
+VIRTUAL_KEYS = (
+    MODIFIER_KEYS
+    + [
+        ecodes.KEY_PAGEUP,
+        ecodes.KEY_PAGEDOWN,
+        ecodes.KEY_HOME,
+        ecodes.KEY_END,
+        ecodes.KEY_LEFT,
+        ecodes.KEY_RIGHT,
+        ecodes.KEY_UP,
+        ecodes.KEY_DOWN,
+        ecodes.KEY_TAB,
+        ecodes.KEY_LEFTBRACE,
+        ecodes.KEY_RIGHTBRACE,
+        ecodes.KEY_MINUS,
+        ecodes.KEY_EQUAL,
+        ecodes.KEY_PREVIOUSSONG,
+        ecodes.KEY_NEXTSONG,
+        ecodes.KEY_VOLUMEDOWN,
+        ecodes.KEY_VOLUMEUP,
+    ]
+    + [getattr(ecodes, f"KEY_{d}") for d in range(10)]
+    + [getattr(ecodes, f"KEY_{c}") for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -28,13 +60,28 @@ logging.basicConfig(
 log = logging.getLogger("side-scroll-mapper")
 
 
+def parse_key_combo(spec: str) -> list[int]:
+    """Parse 'KEY_LEFTCTRL+KEY_TAB' or 'KEY_PAGEUP' into evdev keycodes."""
+    codes: list[int] = []
+    for part in str(spec).split("+"):
+        token = part.strip().upper()
+        if not token:
+            continue
+        if not token.startswith("KEY_"):
+            token = f"KEY_{token}"
+        code = getattr(ecodes, token, None)
+        if isinstance(code, int):
+            codes.append(code)
+    return codes
+
+
 class Config:
-    """Loads and hot-reloads JSON configuration."""
+    """Loads, migrates, and hot-reloads JSON configuration."""
 
     def __init__(self, path: Path):
         self.path = path
         self.mtime = 0.0
-        self.data = {}
+        self.data: dict = {}
         self.reload(force=True)
 
     def reload(self, force: bool = False) -> None:
@@ -48,11 +95,33 @@ class Config:
             return
         try:
             with self.path.open("r", encoding="utf-8") as fh:
-                self.data = json.load(fh)
+                loaded = json.load(fh)
+            self._migrate_legacy(loaded)
+            self.data = loaded
             self.mtime = st.st_mtime
             log.info("Loaded config from %s", self.path)
         except Exception as exc:
             log.error("Failed to load config %s: %s", self.path, exc)
+
+    @staticmethod
+    def _migrate_legacy(data: dict) -> None:
+        if "app_rules" not in data and "satisfactory_match" in data:
+            sat = data.get("satisfactory_match", {})
+            data["app_rules"] = [
+                {
+                    "name": "Satisfactory",
+                    "classes": sat.get("classes", []),
+                    "titles": sat.get("titles", []),
+                    "action": "modifier_wheel",
+                    "modifier": "KEY_LEFTALT",
+                    "invert": bool(data.get("invert_satisfactory", False)),
+                    "multiplier": 1,
+                    "delay_ms": int(data.get("satisfactory_alt_delay_ms", 20)),
+                    "hold_ms": int(data.get("satisfactory_alt_hold_ms", 80)),
+                    "key_left": "",
+                    "key_right": "",
+                }
+            ]
 
     @property
     def vendor_id(self) -> int | None:
@@ -72,39 +141,30 @@ class Config:
     def invert_fast_scroll(self) -> bool:
         return bool(self.data.get("invert_fast_scroll", False))
 
-    @property
-    def invert_satisfactory(self) -> bool:
-        return bool(self.data.get("invert_satisfactory", False))
-
-    @property
-    def satisfactory_alt_delay_ms(self) -> int:
-        return int(self.data.get("satisfactory_alt_delay_ms", 20))
-
-    @property
-    def satisfactory_alt_hold_ms(self) -> int:
-        return int(self.data.get("satisfactory_alt_hold_ms", 80))
-
-    def classify_window(self, cls: str, name: str, caption: str) -> str:
-        """Return 'satisfactory', 'passthrough', or 'fast_scroll'."""
+    def match_rule(self, cls: str, name: str, caption: str) -> dict:
+        """Return matching rule dict for the active window."""
         hay_class = f"{cls} {name}".lower()
         hay_title = caption.lower()
 
-        sat = self.data.get("satisfactory_match", {})
-        for pat in sat.get("classes", []):
-            if pat.lower() in hay_class:
-                return "satisfactory"
-        for pat in sat.get("titles", []):
-            if pat.lower() in hay_title:
-                return "satisfactory"
+        for rule in self.data.get("app_rules", []):
+            if any(pat.lower() in hay_class for pat in rule.get("classes", []) if pat):
+                return rule
+            if any(pat.lower() in hay_title for pat in rule.get("titles", []) if pat):
+                return rule
 
         for pat in self.data.get("passthrough_classes", []):
-            if pat.lower() in hay_class:
-                return "passthrough"
+            if pat and pat.lower() in hay_class:
+                return {"name": "Passthrough", "action": "passthrough"}
         for pat in self.data.get("passthrough_titles", []):
-            if pat.lower() in hay_title:
-                return "passthrough"
+            if pat and pat.lower() in hay_title:
+                return {"name": "Passthrough", "action": "passthrough"}
 
-        return "fast_scroll"
+        return {
+            "name": "Default",
+            "action": "fast_scroll",
+            "multiplier": self.fast_scroll_multiplier,
+            "invert": self.invert_fast_scroll,
+        }
 
 
 class SideScrollMapper(dbus.service.Object):
@@ -118,7 +178,7 @@ class SideScrollMapper(dbus.service.Object):
         self.window_cls = ""
         self.window_name = ""
         self.window_caption = ""
-        self.mode = "fast_scroll"
+        self.active_rule: dict = self.config.match_rule("", "", "")
 
         self.dev: InputDevice | None = None
         self.vmouse: UInput | None = None
@@ -126,32 +186,42 @@ class SideScrollMapper(dbus.service.Object):
         self.io_watch_id: int | None = None
         self.reconnect_timer_id: int | None = None
 
-        self.alt_held = False
-        self.alt_release_timer_id: int | None = None
+        self.held_modifier: int | None = None
+        self.modifier_release_timer_id: int | None = None
         self.pending_wheel_timers: list[int] = []
 
         self.vkey = UInput(
-            {ecodes.EV_KEY: [ecodes.KEY_LEFTALT]},
+            {ecodes.EV_KEY: VIRTUAL_KEYS},
             name=VIRTUAL_KEY_NAME,
         )
         self._try_connect()
 
+    def _format_mode(self, rule: dict | None = None) -> str:
+        r = rule or self.active_rule
+        action = r.get("action", "fast_scroll")
+        name = r.get("name", "")
+        if name and name not in ("Default", "Passthrough"):
+            return f"{name} ({action})"
+        return action
+
     def _update_mode(self) -> None:
-        new_mode = self.config.classify_window(
+        new_rule = self.config.match_rule(
             self.window_cls, self.window_name, self.window_caption
         )
-        if new_mode != self.mode:
+        old_mode = self._format_mode(self.active_rule)
+        new_mode = self._format_mode(new_rule)
+        if new_mode != old_mode or new_rule != self.active_rule:
             log.info(
                 "Mode: %s -> %s (class=%r, name=%r, caption=%r)",
-                self.mode,
+                old_mode,
                 new_mode,
                 self.window_cls,
                 self.window_name,
                 self.window_caption,
             )
-            if self.mode == "satisfactory" and new_mode != "satisfactory":
-                self._release_alt()
-            self.mode = new_mode
+            if self.held_modifier is not None:
+                self._release_modifier()
+            self.active_rule = new_rule
 
     @dbus.service.method(INTERFACE_NAME, in_signature="sss", out_signature="")
     def ActiveWindowChanged(self, cls: str, name: str, caption: str) -> None:
@@ -165,14 +235,15 @@ class SideScrollMapper(dbus.service.Object):
     def ReloadConfig(self) -> str:
         self.config.reload(force=True)
         self._update_mode()
-        log.info("Reloaded config via D-Bus; active mode=%s", self.mode)
-        return self.mode
+        mode = self._format_mode()
+        log.info("Reloaded config via D-Bus; active mode=%s", mode)
+        return mode
 
     @dbus.service.method(INTERFACE_NAME, in_signature="", out_signature="s")
     def GetStatus(self) -> str:
         dev_path = self.dev.path if self.dev is not None else "disconnected"
         return (
-            f"mode={self.mode} device={dev_path} "
+            f"mode={self._format_mode()} device={dev_path} "
             f"class={self.window_cls!r} name={self.window_name!r} "
             f"caption={self.window_caption!r}"
         )
@@ -182,7 +253,7 @@ class SideScrollMapper(dbus.service.Object):
         dev_path = self.dev.path if self.dev is not None else "disconnected"
         return json.dumps(
             {
-                "mode": self.mode,
+                "mode": self._format_mode(),
                 "device": dev_path,
                 "class": self.window_cls,
                 "name": self.window_name,
@@ -254,7 +325,7 @@ class SideScrollMapper(dbus.service.Object):
             return True
 
     def _cleanup_mouse(self) -> None:
-        self._release_alt()
+        self._release_modifier()
         if self.io_watch_id is not None:
             GLib.source_remove(self.io_watch_id)
             self.io_watch_id = None
@@ -308,13 +379,15 @@ class SideScrollMapper(dbus.service.Object):
             self.vmouse.write_event(ev)
             return
 
-        if self.mode == "passthrough":
+        action = self.active_rule.get("action", "fast_scroll")
+
+        if action == "passthrough":
             self.vmouse.write_event(ev)
             return
 
-        if self.mode == "fast_scroll":
-            sign = -1 if self.config.invert_fast_scroll else 1
-            mult = self.config.fast_scroll_multiplier
+        if action == "fast_scroll":
+            sign = -1 if self.active_rule.get("invert", False) else 1
+            mult = int(self.active_rule.get("multiplier", self.config.fast_scroll_multiplier))
             target_code = (
                 ecodes.REL_WHEEL
                 if ev.code == ecodes.REL_HWHEEL
@@ -323,12 +396,38 @@ class SideScrollMapper(dbus.service.Object):
             self.vmouse.write(ecodes.EV_REL, target_code, ev.value * mult * sign)
             return
 
-        # Satisfactory mode: Alt + Mouse Wheel
         if ev.code == ecodes.REL_HWHEEL_HI_RES or ev.value == 0:
             return
 
-        val = -ev.value if self.config.invert_satisfactory else ev.value
-        self._trigger_satisfactory_wheel(val)
+        if action == "modifier_wheel":
+            val = -ev.value if self.active_rule.get("invert", False) else ev.value
+            mod_name = str(self.active_rule.get("modifier", "KEY_LEFTALT")).upper()
+            mod_code = getattr(ecodes, mod_name, ecodes.KEY_LEFTALT)
+            delay_ms = int(self.active_rule.get("delay_ms", 20))
+            hold_ms = int(self.active_rule.get("hold_ms", 80))
+            self._trigger_modifier_wheel(mod_code, val, delay_ms, hold_ms)
+            return
+
+        if action == "keys":
+            spec = (
+                self.active_rule.get("key_left", "")
+                if ev.value < 0
+                else self.active_rule.get("key_right", "")
+            )
+            self._tap_key_combo(spec)
+
+    def _tap_key_combo(self, spec: str) -> None:
+        if self.vkey is None:
+            return
+        codes = parse_key_combo(spec)
+        if not codes:
+            return
+        for code in codes:
+            self.vkey.write(ecodes.EV_KEY, code, 1)
+        self.vkey.syn()
+        for code in reversed(codes):
+            self.vkey.write(ecodes.EV_KEY, code, 0)
+        self.vkey.syn()
 
     def _emit_wheel_tick(self, val: int) -> bool:
         if self.vmouse is not None:
@@ -337,40 +436,39 @@ class SideScrollMapper(dbus.service.Object):
             self.vmouse.syn()
         return False
 
-    def _trigger_satisfactory_wheel(self, val: int) -> None:
+    def _trigger_modifier_wheel(
+        self, mod_code: int, val: int, delay_ms: int, hold_ms: int
+    ) -> None:
         if self.vkey is None:
             return
 
-        if not self.alt_held:
-            self.vkey.write(ecodes.EV_KEY, ecodes.KEY_LEFTALT, 1)
+        if self.held_modifier != mod_code:
+            self._release_modifier()
+            self.vkey.write(ecodes.EV_KEY, mod_code, 1)
             self.vkey.syn()
-            self.alt_held = True
-            tid = GLib.timeout_add(
-                self.config.satisfactory_alt_delay_ms,
-                self._on_delayed_wheel,
-                val,
-            )
+            self.held_modifier = mod_code
+            tid = GLib.timeout_add(delay_ms, self._on_delayed_wheel, val)
             self.pending_wheel_timers.append(tid)
         else:
             self._emit_wheel_tick(val)
 
-        if self.alt_release_timer_id is not None:
-            GLib.source_remove(self.alt_release_timer_id)
-        self.alt_release_timer_id = GLib.timeout_add(
-            self.config.satisfactory_alt_hold_ms,
-            self._on_release_alt_timeout,
+        if self.modifier_release_timer_id is not None:
+            GLib.source_remove(self.modifier_release_timer_id)
+        self.modifier_release_timer_id = GLib.timeout_add(
+            hold_ms,
+            self._on_release_modifier_timeout,
         )
 
     def _on_delayed_wheel(self, val: int) -> bool:
         self._emit_wheel_tick(val)
         return False
 
-    def _on_release_alt_timeout(self) -> bool:
-        self.alt_release_timer_id = None
-        self._release_alt()
+    def _on_release_modifier_timeout(self) -> bool:
+        self.modifier_release_timer_id = None
+        self._release_modifier()
         return False
 
-    def _release_alt(self) -> None:
+    def _release_modifier(self) -> None:
         for tid in self.pending_wheel_timers:
             try:
                 GLib.source_remove(tid)
@@ -378,17 +476,17 @@ class SideScrollMapper(dbus.service.Object):
                 pass
         self.pending_wheel_timers.clear()
 
-        if self.alt_release_timer_id is not None:
+        if self.modifier_release_timer_id is not None:
             try:
-                GLib.source_remove(self.alt_release_timer_id)
+                GLib.source_remove(self.modifier_release_timer_id)
             except Exception:
                 pass
-            self.alt_release_timer_id = None
+            self.modifier_release_timer_id = None
 
-        if self.alt_held and self.vkey is not None:
-            self.vkey.write(ecodes.EV_KEY, ecodes.KEY_LEFTALT, 0)
+        if self.held_modifier is not None and self.vkey is not None:
+            self.vkey.write(ecodes.EV_KEY, self.held_modifier, 0)
             self.vkey.syn()
-            self.alt_held = False
+            self.held_modifier = None
 
     def shutdown(self) -> None:
         log.info("Shutting down side-scroll-mapper")

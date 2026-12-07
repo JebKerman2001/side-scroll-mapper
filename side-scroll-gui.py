@@ -2,18 +2,31 @@
 """PyQt6 GUI for configuring and monitoring side-scroll-mapper."""
 
 import json
+import site
 import subprocess
 import sys
 from pathlib import Path
 
+# Prefer distro-packaged PyQt6 so Qt6 uses the native KDE Plasma 6 platform theme.
+for _sp in reversed(site.getsitepackages()):
+    if (Path(_sp) / "PyQt6").is_dir():
+        if _sp in sys.path:
+            sys.path.remove(_sp)
+        sys.path.insert(0, _sp)
+
 import dbus
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -21,6 +34,9 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -32,6 +48,56 @@ BUS_NAME = "org.sidescrollmapper.Daemon"
 OBJECT_PATH = "/org/sidescrollmapper/Daemon"
 INTERFACE_NAME = "org.sidescrollmapper.Daemon"
 
+ACTIONS = [
+    ("modifier_wheel", "Modifier + Mouse Wheel"),
+    ("fast_scroll", "Fast Vertical Scroll"),
+    ("keys", "Key Press (Left / Right)"),
+    ("passthrough", "Native Side Scroll"),
+]
+
+MODIFIERS = [
+    ("KEY_LEFTALT", "Alt (Left)"),
+    ("KEY_LEFTCTRL", "Ctrl (Left)"),
+    ("KEY_LEFTSHIFT", "Shift (Left)"),
+    ("KEY_LEFTMETA", "Super / Meta (Left)"),
+]
+
+
+def _migrate_legacy_config(data: dict) -> dict:
+    if "app_rules" not in data and "satisfactory_match" in data:
+        sat = data.get("satisfactory_match", {})
+        data["app_rules"] = [
+            {
+                "name": "Satisfactory",
+                "classes": sat.get("classes", []),
+                "titles": sat.get("titles", []),
+                "action": "modifier_wheel",
+                "modifier": "KEY_LEFTALT",
+                "invert": bool(data.get("invert_satisfactory", False)),
+                "multiplier": 1,
+                "delay_ms": int(data.get("satisfactory_alt_delay_ms", 20)),
+                "hold_ms": int(data.get("satisfactory_alt_hold_ms", 80)),
+                "key_left": "",
+                "key_right": "",
+            }
+        ]
+    return data
+
+
+def _format_rule_details(rule: dict) -> str:
+    action = rule.get("action", "fast_scroll")
+    inv = " (inverted)" if rule.get("invert") else ""
+    if action == "modifier_wheel":
+        mod = rule.get("modifier", "KEY_LEFTALT").replace("KEY_LEFT", "")
+        return f"{mod.title()} + Wheel{inv}"
+    if action == "fast_scroll":
+        return f"{rule.get('multiplier', 10)}x vertical{inv}"
+    if action == "keys":
+        left = rule.get("key_left", "") or "-"
+        right = rule.get("key_right", "") or "-"
+        return f"{left} / {right}"
+    return "Native horizontal scroll"
+
 
 class PatternListWidget(QWidget):
     """Editable list of substring patterns with Add / Remove controls."""
@@ -39,6 +105,7 @@ class PatternListWidget(QWidget):
     def __init__(self, placeholder: str, parent: QWidget | None = None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
@@ -89,8 +156,158 @@ class PatternListWidget(QWidget):
 
     def remove_selected(self) -> None:
         for item in self.list_widget.selectedItems():
-            row = self.list_widget.row(item)
-            self.list_widget.takeItem(row)
+            self.list_widget.takeItem(self.list_widget.row(item))
+
+
+class RuleEditorDialog(QDialog):
+    """Dialog to create or edit a per-app side-scroll profile."""
+
+    def __init__(self, rule: dict | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("App Profile")
+        self.resize(460, 360)
+
+        data = rule or {
+            "name": "",
+            "classes": [],
+            "titles": [],
+            "action": "modifier_wheel",
+            "modifier": "KEY_LEFTALT",
+            "invert": False,
+            "multiplier": 10,
+            "delay_ms": 20,
+            "hold_ms": 80,
+            "key_left": "",
+            "key_right": "",
+        }
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.name_edit = QLineEdit(data.get("name", ""))
+        self.name_edit.setPlaceholderText("e.g. Satisfactory, Firefox, Blender")
+        form.addRow("Profile Name:", self.name_edit)
+
+        self.classes_edit = QLineEdit(", ".join(data.get("classes", [])))
+        self.classes_edit.setPlaceholderText("Comma-separated classes (e.g. steam_app_526870)")
+        form.addRow("Window Classes:", self.classes_edit)
+
+        self.titles_edit = QLineEdit(", ".join(data.get("titles", [])))
+        self.titles_edit.setPlaceholderText("Comma-separated title substrings (optional)")
+        form.addRow("Window Titles:", self.titles_edit)
+
+        self.action_combo = QComboBox()
+        for key, label in ACTIONS:
+            self.action_combo.addItem(label, key)
+        idx = self.action_combo.findData(data.get("action", "modifier_wheel"))
+        self.action_combo.setCurrentIndex(max(0, idx))
+        form.addRow("Action:", self.action_combo)
+
+        layout.addLayout(form)
+
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack)
+
+        # Page 0: modifier_wheel
+        mod_page = QWidget()
+        mod_form = QFormLayout(mod_page)
+        self.mod_combo = QComboBox()
+        for key, label in MODIFIERS:
+            self.mod_combo.addItem(label, key)
+        midx = self.mod_combo.findData(data.get("modifier", "KEY_LEFTALT"))
+        self.mod_combo.setCurrentIndex(max(0, midx))
+        mod_form.addRow("Modifier Key:", self.mod_combo)
+
+        self.mod_delay_spin = QSpinBox()
+        self.mod_delay_spin.setRange(0, 200)
+        self.mod_delay_spin.setSuffix(" ms")
+        self.mod_delay_spin.setValue(int(data.get("delay_ms", 20)))
+        mod_form.addRow("Press Delay:", self.mod_delay_spin)
+
+        self.mod_hold_spin = QSpinBox()
+        self.mod_hold_spin.setRange(20, 500)
+        self.mod_hold_spin.setSuffix(" ms")
+        self.mod_hold_spin.setValue(int(data.get("hold_ms", 80)))
+        mod_form.addRow("Release Hold:", self.mod_hold_spin)
+
+        self.mod_invert_cb = QCheckBox("Invert wheel direction")
+        self.mod_invert_cb.setChecked(bool(data.get("invert", False)))
+        mod_form.addRow("", self.mod_invert_cb)
+        self.stack.addWidget(mod_page)
+
+        # Page 1: fast_scroll
+        fast_page = QWidget()
+        fast_form = QFormLayout(fast_page)
+        self.fast_mult_spin = QSpinBox()
+        self.fast_mult_spin.setRange(1, 50)
+        self.fast_mult_spin.setValue(int(data.get("multiplier", 10)))
+        fast_form.addRow("Scroll Multiplier:", self.fast_mult_spin)
+
+        self.fast_invert_cb = QCheckBox("Invert scroll direction")
+        self.fast_invert_cb.setChecked(bool(data.get("invert", False)))
+        fast_form.addRow("", self.fast_invert_cb)
+        self.stack.addWidget(fast_page)
+
+        # Page 2: keys
+        keys_page = QWidget()
+        keys_form = QFormLayout(keys_page)
+        self.key_left_edit = QLineEdit(data.get("key_left", ""))
+        self.key_left_edit.setPlaceholderText("e.g. KEY_PAGEUP or KEY_LEFTCTRL+KEY_TAB")
+        keys_form.addRow("Scroll Left Key:", self.key_left_edit)
+
+        self.key_right_edit = QLineEdit(data.get("key_right", ""))
+        self.key_right_edit.setPlaceholderText("e.g. KEY_PAGEDOWN or KEY_LEFTCTRL+KEY_LEFTSHIFT+KEY_TAB")
+        keys_form.addRow("Scroll Right Key:", self.key_right_edit)
+        self.stack.addWidget(keys_page)
+
+        # Page 3: passthrough
+        pass_page = QWidget()
+        pass_layout = QVBoxLayout(pass_page)
+        pass_layout.addWidget(QLabel("Forwards native horizontal scroll events unchanged."))
+        pass_layout.addStretch()
+        self.stack.addWidget(pass_page)
+
+        self.action_combo.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self.stack.setCurrentIndex(self.action_combo.currentIndex())
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _on_accept(self) -> None:
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(self, "Validation", "Profile Name cannot be empty.")
+            return
+        if not self.classes_edit.text().strip() and not self.titles_edit.text().strip():
+            QMessageBox.warning(
+                self, "Validation", "Enter at least one Window Class or Window Title."
+            )
+            return
+        self.accept()
+
+    def get_rule(self) -> dict:
+        action = self.action_combo.currentData()
+        invert = (
+            self.mod_invert_cb.isChecked()
+            if action == "modifier_wheel"
+            else self.fast_invert_cb.isChecked()
+        )
+        return {
+            "name": self.name_edit.text().strip(),
+            "classes": [x.strip() for x in self.classes_edit.text().split(",") if x.strip()],
+            "titles": [x.strip() for x in self.titles_edit.text().split(",") if x.strip()],
+            "action": action,
+            "modifier": self.mod_combo.currentData(),
+            "invert": invert,
+            "multiplier": self.fast_mult_spin.value(),
+            "delay_ms": self.mod_delay_spin.value(),
+            "hold_ms": self.mod_hold_spin.value(),
+            "key_left": self.key_left_edit.text().strip(),
+            "key_right": self.key_right_edit.text().strip(),
+        }
 
 
 class SideScrollWindow(QMainWindow):
@@ -99,9 +316,10 @@ class SideScrollWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Side Scroll Mapper")
-        self.resize(620, 680)
+        self.resize(680, 720)
 
         self.config_data: dict = {}
+        self.app_rules: list[dict] = []
         self.last_external_class = ""
         self.bus = dbus.SessionBus()
 
@@ -110,8 +328,8 @@ class SideScrollWindow(QMainWindow):
         root = QVBoxLayout(central)
 
         root.addWidget(self._build_status_group())
-        root.addWidget(self._build_behavior_group())
-        root.addWidget(self._build_rules_tabs(), stretch=1)
+        root.addWidget(self._build_default_group())
+        root.addWidget(self._build_tabs(), stretch=1)
         root.addLayout(self._build_action_bar())
 
         self.load_config()
@@ -133,7 +351,7 @@ class SideScrollWindow(QMainWindow):
         self.window_label.setWordWrap(True)
 
         form.addRow("Service:", self.service_label)
-        form.addRow("Current Mode:", self.mode_label)
+        form.addRow("Active Mode:", self.mode_label)
         form.addRow("Mouse Device:", self.device_label)
         form.addRow("Active Window:", self.window_label)
         layout.addLayout(form)
@@ -144,16 +362,21 @@ class SideScrollWindow(QMainWindow):
             btn.clicked.connect(lambda _checked, act=action: self._run_systemctl(act))
             btn_row.addWidget(btn)
 
-        self.add_last_app_btn = QPushButton("Add Last App to Passthrough")
-        self.add_last_app_btn.setEnabled(False)
-        self.add_last_app_btn.clicked.connect(self._add_last_app)
-        btn_row.addWidget(self.add_last_app_btn)
+        self.add_last_profile_btn = QPushButton("Add Last App Profile...")
+        self.add_last_profile_btn.setEnabled(False)
+        self.add_last_profile_btn.clicked.connect(self._add_last_app_profile)
+        btn_row.addWidget(self.add_last_profile_btn)
+
+        self.add_last_pass_btn = QPushButton("Add Last App to Passthrough")
+        self.add_last_pass_btn.setEnabled(False)
+        self.add_last_pass_btn.clicked.connect(self._add_last_app_passthrough)
+        btn_row.addWidget(self.add_last_pass_btn)
 
         layout.addLayout(btn_row)
         return group
 
-    def _build_behavior_group(self) -> QGroupBox:
-        group = QGroupBox("Scroll Behavior")
+    def _build_default_group(self) -> QGroupBox:
+        group = QGroupBox("Default Fast Scroll (All Other Apps)")
         form = QFormLayout(group)
 
         self.multiplier_spin = QSpinBox()
@@ -163,39 +386,49 @@ class SideScrollWindow(QMainWindow):
         self.invert_fast_cb = QCheckBox("Invert fast scroll direction")
         form.addRow("", self.invert_fast_cb)
 
-        self.invert_sat_cb = QCheckBox("Invert Satisfactory hotbar direction")
-        form.addRow("", self.invert_sat_cb)
-
-        self.alt_delay_spin = QSpinBox()
-        self.alt_delay_spin.setRange(0, 200)
-        self.alt_delay_spin.setSuffix(" ms")
-        form.addRow("Satisfactory Alt delay:", self.alt_delay_spin)
-
-        self.alt_hold_spin = QSpinBox()
-        self.alt_hold_spin.setRange(20, 500)
-        self.alt_hold_spin.setSuffix(" ms")
-        form.addRow("Satisfactory Alt hold:", self.alt_hold_spin)
-
         return group
 
-    def _build_rules_tabs(self) -> QTabWidget:
+    def _build_tabs(self) -> QTabWidget:
         tabs = QTabWidget()
 
-        self.passthrough_classes_tab = PatternListWidget("Window class (e.g. kdenlive, code)")
-        tabs.addTab(self.passthrough_classes_tab, "Passthrough Apps (Classes)")
+        # Tab 1: Unified App Profiles
+        profiles_tab = QWidget()
+        p_layout = QVBoxLayout(profiles_tab)
 
-        self.passthrough_titles_tab = PatternListWidget("Window title substring (e.g. google sheets)")
-        tabs.addTab(self.passthrough_titles_tab, "Passthrough Titles (Web)")
+        self.rules_table = QTableWidget(0, 4)
+        self.rules_table.setHorizontalHeaderLabels(["Profile", "Match", "Action", "Details"])
+        self.rules_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rules_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.rules_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.rules_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.rules_table.doubleClicked.connect(self._edit_selected_rule)
+        p_layout.addWidget(self.rules_table)
 
-        sat_tab = QWidget()
-        sat_layout = QVBoxLayout(sat_tab)
-        sat_layout.addWidget(QLabel("Satisfactory window classes:"))
-        self.sat_classes_list = PatternListWidget("Class (e.g. steam_app_526870)")
-        sat_layout.addWidget(self.sat_classes_list)
-        sat_layout.addWidget(QLabel("Satisfactory window titles:"))
-        self.sat_titles_list = PatternListWidget("Title substring (e.g. satisfactory)")
-        sat_layout.addWidget(self.sat_titles_list)
-        tabs.addTab(sat_tab, "Satisfactory Matching")
+        p_btns = QHBoxLayout()
+        for text, slot in (
+            ("Add Profile", self._add_rule),
+            ("Edit Profile", self._edit_selected_rule),
+            ("Remove Profile", self._remove_selected_rule),
+            ("Move Up", lambda: self._move_selected_rule(-1)),
+            ("Move Down", lambda: self._move_selected_rule(1)),
+        ):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            p_btns.addWidget(btn)
+        p_layout.addLayout(p_btns)
+        tabs.addTab(profiles_tab, "App Profiles")
+
+        # Tab 2: Passthrough Apps (Native Horizontal Scroll)
+        pass_tab = QWidget()
+        pass_layout = QVBoxLayout(pass_tab)
+        pass_layout.addWidget(QLabel("Window Classes (native horizontal scroll):"))
+        self.passthrough_classes_list = PatternListWidget("Window class (e.g. kdenlive, code)")
+        pass_layout.addWidget(self.passthrough_classes_list)
+
+        pass_layout.addWidget(QLabel("Window Titles / Web Apps (native horizontal scroll):"))
+        self.passthrough_titles_list = PatternListWidget("Title substring (e.g. google sheets)")
+        pass_layout.addWidget(self.passthrough_titles_list)
+        tabs.addTab(pass_tab, "Passthrough Apps")
 
         return tabs
 
@@ -213,6 +446,58 @@ class SideScrollWindow(QMainWindow):
         row.addWidget(save_btn)
 
         return row
+
+    def _refresh_rules_table(self) -> None:
+        action_labels = dict(ACTIONS)
+        self.rules_table.setRowCount(len(self.app_rules))
+        for row, rule in enumerate(self.app_rules):
+            matches = ", ".join(rule.get("classes", []) + rule.get("titles", []))
+            action = rule.get("action", "fast_scroll")
+            cells = [
+                rule.get("name", ""),
+                matches,
+                action_labels.get(action, action),
+                _format_rule_details(rule),
+            ]
+            for col, text in enumerate(cells):
+                self.rules_table.setItem(row, col, QTableWidgetItem(text))
+
+    def _add_rule(self, preset: dict | None = None) -> None:
+        dlg = RuleEditorDialog(preset, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.app_rules.append(dlg.get_rule())
+            self._refresh_rules_table()
+            self.statusBar().showMessage("Profile added - click Save & Apply to activate", 4000)
+
+    def _edit_selected_rule(self) -> None:
+        row = self.rules_table.currentRow()
+        if row < 0 or row >= len(self.app_rules):
+            return
+        dlg = RuleEditorDialog(self.app_rules[row], self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.app_rules[row] = dlg.get_rule()
+            self._refresh_rules_table()
+            self.rules_table.selectRow(row)
+            self.statusBar().showMessage("Profile updated - click Save & Apply to activate", 4000)
+
+    def _remove_selected_rule(self) -> None:
+        row = self.rules_table.currentRow()
+        if row < 0 or row >= len(self.app_rules):
+            return
+        del self.app_rules[row]
+        self._refresh_rules_table()
+
+    def _move_selected_rule(self, delta: int) -> None:
+        row = self.rules_table.currentRow()
+        target = row + delta
+        if row < 0 or target < 0 or target >= len(self.app_rules):
+            return
+        self.app_rules[row], self.app_rules[target] = (
+            self.app_rules[target],
+            self.app_rules[row],
+        )
+        self._refresh_rules_table()
+        self.rules_table.selectRow(target)
 
     def _get_dbus_proxy(self):
         obj = self.bus.get_object(BUS_NAME, OBJECT_PATH)
@@ -234,10 +519,28 @@ class SideScrollWindow(QMainWindow):
             self.statusBar().showMessage(f"Service {action} completed", 3000)
         self.refresh_status()
 
-    def _add_last_app(self) -> None:
+    def _add_last_app_profile(self) -> None:
         if not self.last_external_class:
             return
-        added = self.passthrough_classes_tab.add_item(self.last_external_class)
+        preset = {
+            "name": self.last_external_class,
+            "classes": [self.last_external_class],
+            "titles": [],
+            "action": "modifier_wheel",
+            "modifier": "KEY_LEFTALT",
+            "invert": False,
+            "multiplier": 10,
+            "delay_ms": 20,
+            "hold_ms": 80,
+            "key_left": "",
+            "key_right": "",
+        }
+        self._add_rule(preset)
+
+    def _add_last_app_passthrough(self) -> None:
+        if not self.last_external_class:
+            return
+        added = self.passthrough_classes_list.add_item(self.last_external_class)
         if added:
             self.statusBar().showMessage(
                 f"Added '{self.last_external_class}' - click Save & Apply to activate",
@@ -270,8 +573,10 @@ class SideScrollWindow(QMainWindow):
             low_cls = cls.lower()
             if cls and "side-scroll-gui" not in low_cls and "side-scroll-mapper" not in low_cls:
                 self.last_external_class = cls
-                self.add_last_app_btn.setText(f"Add '{cls}' to Passthrough")
-                self.add_last_app_btn.setEnabled(True)
+                self.add_last_profile_btn.setText(f"Add '{cls}' Profile...")
+                self.add_last_profile_btn.setEnabled(True)
+                self.add_last_pass_btn.setText(f"Add '{cls}' to Passthrough")
+                self.add_last_pass_btn.setEnabled(True)
         except Exception:
             self.mode_label.setText("unavailable")
             self.device_label.setText("-")
@@ -280,23 +585,19 @@ class SideScrollWindow(QMainWindow):
     def load_config(self) -> None:
         try:
             with CONFIG_PATH.open("r", encoding="utf-8") as fh:
-                self.config_data = json.load(fh)
+                self.config_data = _migrate_legacy_config(json.load(fh))
         except Exception as exc:
             QMessageBox.critical(self, "Load Error", f"Failed to read {CONFIG_PATH}:\n{exc}")
             return
 
         self.multiplier_spin.setValue(int(self.config_data.get("fast_scroll_multiplier", 10)))
         self.invert_fast_cb.setChecked(bool(self.config_data.get("invert_fast_scroll", False)))
-        self.invert_sat_cb.setChecked(bool(self.config_data.get("invert_satisfactory", False)))
-        self.alt_delay_spin.setValue(int(self.config_data.get("satisfactory_alt_delay_ms", 20)))
-        self.alt_hold_spin.setValue(int(self.config_data.get("satisfactory_alt_hold_ms", 80)))
 
-        self.passthrough_classes_tab.set_items(self.config_data.get("passthrough_classes", []))
-        self.passthrough_titles_tab.set_items(self.config_data.get("passthrough_titles", []))
+        self.app_rules = [dict(r) for r in self.config_data.get("app_rules", [])]
+        self._refresh_rules_table()
 
-        sat = self.config_data.get("satisfactory_match", {})
-        self.sat_classes_list.set_items(sat.get("classes", []))
-        self.sat_titles_list.set_items(sat.get("titles", []))
+        self.passthrough_classes_list.set_items(self.config_data.get("passthrough_classes", []))
+        self.passthrough_titles_list.set_items(self.config_data.get("passthrough_titles", []))
         self.statusBar().showMessage("Loaded configuration", 2500)
 
     def save_and_apply(self) -> None:
@@ -305,15 +606,9 @@ class SideScrollWindow(QMainWindow):
             "device_product": self.config_data.get("device_product", ""),
             "fast_scroll_multiplier": self.multiplier_spin.value(),
             "invert_fast_scroll": self.invert_fast_cb.isChecked(),
-            "invert_satisfactory": self.invert_sat_cb.isChecked(),
-            "satisfactory_alt_delay_ms": self.alt_delay_spin.value(),
-            "satisfactory_alt_hold_ms": self.alt_hold_spin.value(),
-            "satisfactory_match": {
-                "classes": self.sat_classes_list.items(),
-                "titles": self.sat_titles_list.items(),
-            },
-            "passthrough_classes": self.passthrough_classes_tab.items(),
-            "passthrough_titles": self.passthrough_titles_tab.items(),
+            "app_rules": self.app_rules,
+            "passthrough_classes": self.passthrough_classes_list.items(),
+            "passthrough_titles": self.passthrough_titles_list.items(),
         }
 
         try:
