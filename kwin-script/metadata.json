@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Description": "Reports active window class and title to side-scroll-mapper over D-Bus",
+        "Id": "side-scroll-watcher",
+        "Name": "Side Scroll Window Watcher",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
