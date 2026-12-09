@@ -21,7 +21,11 @@
       "delay_ms": 20,
       "hold_ms": 80,
       "key_left": "",
-      "key_right": ""
+      "key_right": "",
+      "btn_side_action": "passthrough",
+      "btn_side_key": "",
+      "btn_extra_action": "passthrough",
+      "btn_extra_key": ""
     }
   ],
   "passthrough_classes": [

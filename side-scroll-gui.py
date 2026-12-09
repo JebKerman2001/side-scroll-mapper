@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PyQt6 GUI for configuring and monitoring side-scroll-mapper."""
 
+import configparser
 import json
 import site
 import subprocess
@@ -53,6 +54,13 @@ ACTIONS = [
     ("fast_scroll", "Fast Vertical Scroll"),
     ("keys", "Key Press (Left / Right)"),
     ("passthrough", "Native Side Scroll"),
+    ("default", "Default (Keep normal scroll)"),
+]
+
+SIDE_BUTTON_ACTIONS = [
+    ("passthrough", "Passthrough (KDE / App default)"),
+    ("key", "Key / Combo"),
+    ("disabled", "Disabled"),
 ]
 
 MODIFIERS = [
@@ -84,19 +92,58 @@ def _migrate_legacy_config(data: dict) -> dict:
     return data
 
 
+def _read_kde_button_rebinds() -> str:
+    """Read KDE System Settings [ButtonRebinds][Mouse] without modifying it."""
+    path = Path.home() / ".config" / "kcminputrc"
+    if not path.is_file():
+        return "None detected (all side buttons follow app defaults)"
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read(path, encoding="utf-8")
+    except Exception:
+        return "Unavailable"
+    if not cp.has_section("ButtonRebinds][Mouse"):
+        return "None detected (all side buttons follow app defaults)"
+    items = dict(cp.items("ButtonRebinds][Mouse"))
+    b1 = items.get("extrabutton1", "")
+    b2 = items.get("extrabutton2", "")
+    parts = []
+    if b1:
+        parts.append(f"Back={b1}")
+    if b2:
+        parts.append(f"Forward={b2}")
+    if not parts:
+        return "None detected"
+    return f"{', '.join(parts)} (Passthrough preserves these; overrides suppress raw button)"
+
+
 def _format_rule_details(rule: dict) -> str:
     action = rule.get("action", "fast_scroll")
     inv = " (inverted)" if rule.get("invert") else ""
     if action == "modifier_wheel":
         mod = rule.get("modifier", "KEY_LEFTALT").replace("KEY_LEFT", "")
-        return f"{mod.title()} + Wheel{inv}"
-    if action == "fast_scroll":
-        return f"{rule.get('multiplier', 10)}x vertical{inv}"
-    if action == "keys":
+        scroll_desc = f"{mod.title()} + Wheel{inv}"
+    elif action == "fast_scroll":
+        scroll_desc = f"{rule.get('multiplier', 10)}x vertical{inv}"
+    elif action == "keys":
         left = rule.get("key_left", "") or "-"
         right = rule.get("key_right", "") or "-"
-        return f"{left} / {right}"
-    return "Native horizontal scroll"
+        scroll_desc = f"{left} / {right}"
+    elif action == "default":
+        scroll_desc = "Default scroll"
+    else:
+        scroll_desc = "Native horizontal scroll"
+
+    btn_parts = []
+    for key_prefix, label in (("btn_side", "Back"), ("btn_extra", "Fwd")):
+        b_act = rule.get(f"{key_prefix}_action", "passthrough")
+        if b_act == "key":
+            btn_parts.append(f"{label}: {rule.get(f'{key_prefix}_key', '') or '?'}")
+        elif b_act == "disabled":
+            btn_parts.append(f"{label}: Disabled")
+    if btn_parts:
+        return f"{scroll_desc} | {', '.join(btn_parts)}"
+    return scroll_desc
 
 
 class PatternListWidget(QWidget):
@@ -165,7 +212,7 @@ class RuleEditorDialog(QDialog):
     def __init__(self, rule: dict | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("App Profile")
-        self.resize(460, 360)
+        self.resize(500, 480)
 
         data = rule or {
             "name": "",
@@ -179,6 +226,10 @@ class RuleEditorDialog(QDialog):
             "hold_ms": 80,
             "key_left": "",
             "key_right": "",
+            "btn_side_action": "passthrough",
+            "btn_side_key": "",
+            "btn_extra_action": "passthrough",
+            "btn_extra_key": "",
         }
 
         layout = QVBoxLayout(self)
@@ -267,8 +318,42 @@ class RuleEditorDialog(QDialog):
         pass_layout.addStretch()
         self.stack.addWidget(pass_page)
 
+        # Page 4: default
+        def_page = QWidget()
+        def_layout = QVBoxLayout(def_page)
+        def_layout.addWidget(QLabel("Uses normal default/passthrough side-scroll behavior (ideal for side-button-only profiles)."))
+        def_layout.addStretch()
+        self.stack.addWidget(def_page)
+
         self.action_combo.currentIndexChanged.connect(self.stack.setCurrentIndex)
         self.stack.setCurrentIndex(self.action_combo.currentIndex())
+
+        # Side Buttons group
+        btn_group = QGroupBox("Side Buttons (Optional Per-App Override)")
+        btn_form = QFormLayout(btn_group)
+        self.btn_side_combo, self.btn_side_edit = self._build_side_button_row(
+            data.get("btn_side_action", "passthrough"),
+            data.get("btn_side_key", ""),
+        )
+        btn_row_w1 = QWidget()
+        btn_row_l1 = QHBoxLayout(btn_row_w1)
+        btn_row_l1.setContentsMargins(0, 0, 0, 0)
+        btn_row_l1.addWidget(self.btn_side_combo)
+        btn_row_l1.addWidget(self.btn_side_edit)
+        btn_form.addRow("Back (BTN_SIDE):", btn_row_w1)
+
+        self.btn_extra_combo, self.btn_extra_edit = self._build_side_button_row(
+            data.get("btn_extra_action", "passthrough"),
+            data.get("btn_extra_key", ""),
+        )
+        btn_row_w2 = QWidget()
+        btn_row_l2 = QHBoxLayout(btn_row_w2)
+        btn_row_l2.setContentsMargins(0, 0, 0, 0)
+        btn_row_l2.addWidget(self.btn_extra_combo)
+        btn_row_l2.addWidget(self.btn_extra_edit)
+        btn_form.addRow("Forward (BTN_EXTRA):", btn_row_w2)
+
+        layout.addWidget(btn_group)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -276,6 +361,22 @@ class RuleEditorDialog(QDialog):
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    @staticmethod
+    def _build_side_button_row(action_val: str, key_val: str) -> tuple[QComboBox, QLineEdit]:
+        combo = QComboBox()
+        for key, label in SIDE_BUTTON_ACTIONS:
+            combo.addItem(label, key)
+        idx = combo.findData(action_val)
+        combo.setCurrentIndex(max(0, idx))
+
+        edit = QLineEdit(key_val)
+        edit.setPlaceholderText("e.g. KEY_F1 or KEY_LEFTCTRL+KEY_Z")
+        edit.setEnabled(combo.currentData() == "key")
+        combo.currentIndexChanged.connect(
+            lambda _i, c=combo, e=edit: e.setEnabled(c.currentData() == "key")
+        )
+        return combo, edit
 
     def _on_accept(self) -> None:
         if not self.name_edit.text().strip():
@@ -307,6 +408,10 @@ class RuleEditorDialog(QDialog):
             "hold_ms": self.mod_hold_spin.value(),
             "key_left": self.key_left_edit.text().strip(),
             "key_right": self.key_right_edit.text().strip(),
+            "btn_side_action": self.btn_side_combo.currentData(),
+            "btn_side_key": self.btn_side_edit.text().strip(),
+            "btn_extra_action": self.btn_extra_combo.currentData(),
+            "btn_extra_key": self.btn_extra_edit.text().strip(),
         }
 
 
@@ -349,11 +454,14 @@ class SideScrollWindow(QMainWindow):
         self.device_label = QLabel("unknown")
         self.window_label = QLabel("-")
         self.window_label.setWordWrap(True)
+        self.kde_rebinds_label = QLabel(_read_kde_button_rebinds())
+        self.kde_rebinds_label.setWordWrap(True)
 
         form.addRow("Service:", self.service_label)
         form.addRow("Active Mode:", self.mode_label)
         form.addRow("Mouse Device:", self.device_label)
         form.addRow("Active Window:", self.window_label)
+        form.addRow("KDE Settings:", self.kde_rebinds_label)
         layout.addLayout(form)
 
         btn_row = QHBoxLayout()

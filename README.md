@@ -5,7 +5,8 @@ Per-application horizontal scroll-wheel remapper and PyQt6 configuration GUI for
 Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
 - **Fast vertical scroll** (default `10x` speed) in browsers, file managers, documents, and general apps.
 - **Native horizontal passthrough** in apps that use side scrolling (video editors, audio/image editors, spreadsheets, code editors, terminals, and web equivalents matched by window title).
-- **Custom per-app profiles** (`app_rules`): bind any app or game to **Modifier + Mouse Wheel** (e.g. `Alt + Wheel` for Satisfactory hotbars), **Key Press (Left / Right)** (e.g. `KEY_PAGEUP` / `KEY_PAGEDOWN`, `KEY_LEFTCTRL+KEY_TAB`), custom-speed **Fast Vertical Scroll**, or **Native Side Scroll**.
+- **Custom per-app profiles** (`app_rules`): bind any app or game to **Modifier + Mouse Wheel** (e.g. `Alt + Wheel` for Satisfactory hotbars), **Key Press (Left / Right)** (e.g. `KEY_PAGEUP` / `KEY_PAGEDOWN`, `KEY_LEFTCTRL+KEY_TAB`), custom-speed **Fast Vertical Scroll**, **Native Side Scroll**, or **Default** (to override side buttons only).
+- **Per-app side buttons (`BTN_SIDE` / `BTN_EXTRA`)**: optionally remap or disable the Back/Forward side buttons per profile without battling KDE System Settings (`kcminputrc` `[ButtonRebinds][Mouse]`). Buttons left on `passthrough` forward untouched so KDE bindings work as normal; overridden buttons suppress the raw mouse button event so KDE does not double-fire.
 
 ## How It Works
 
@@ -63,11 +64,9 @@ Config is stored at `~/.config/side-scroll-mapper/config.json` (created from `co
 - `device_vendor` / `device_product`: 4-hex-digit USB IDs (e.g. `"248a"`, `"8073"`), or `""` to auto-detect the first mouse advertising `REL_HWHEEL`.
 - `fast_scroll_multiplier`: Default vertical scroll multiplier (default `10`).
 - `invert_fast_scroll`: Flip default vertical scroll direction.
-- `app_rules`: Ordered list of per-app profiles, each matching `classes` or `titles` and applying one of:
-  - `modifier_wheel` (`modifier`, `delay_ms`, `hold_ms`, `invert`)
-  - `fast_scroll` (`multiplier`, `invert`)
-  - `keys` (`key_left`, `key_right`, e.g. `"KEY_LEFTCTRL+KEY_TAB"`)
-  - `passthrough`
+- `app_rules`: Ordered list of per-app profiles, each matching `classes` or `titles` and applying:
+  - Scroll `action`: `modifier_wheel` (`modifier`, `delay_ms`, `hold_ms`, `invert`), `fast_scroll` (`multiplier`, `invert`), `keys` (`key_left`, `key_right`, e.g. `"KEY_LEFTCTRL+KEY_TAB"`), `passthrough`, or `default` (keep normal default/passthrough scroll).
+  - Optional side buttons: `btn_side_action` / `btn_extra_action` (`"passthrough"`, `"key"`, or `"disabled"`) and `btn_side_key` / `btn_extra_key` (e.g. `"KEY_F1"`, `"KEY_LEFTCTRL+KEY_Z"`). When set to `"key"` or `"disabled"`, the raw button event is suppressed so it never conflicts with KDE System Settings.
 - `passthrough_classes` / `passthrough_titles`: Case-insensitive substring matches for apps that should keep native horizontal scrolling.
 
 ## Useful Commands

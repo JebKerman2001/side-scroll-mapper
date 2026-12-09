@@ -48,7 +48,26 @@ VIRTUAL_KEYS = (
         ecodes.KEY_NEXTSONG,
         ecodes.KEY_VOLUMEDOWN,
         ecodes.KEY_VOLUMEUP,
+        ecodes.KEY_MUTE,
+        ecodes.KEY_PLAYPAUSE,
+        ecodes.KEY_INSERT,
+        ecodes.KEY_DELETE,
+        ecodes.KEY_BACKSPACE,
+        ecodes.KEY_ENTER,
+        ecodes.KEY_SPACE,
+        ecodes.KEY_ESC,
+        ecodes.KEY_RIGHTALT,
+        ecodes.KEY_RIGHTCTRL,
+        ecodes.KEY_RIGHTSHIFT,
+        ecodes.KEY_COMMA,
+        ecodes.KEY_DOT,
+        ecodes.KEY_SLASH,
+        ecodes.KEY_SEMICOLON,
+        ecodes.KEY_APOSTROPHE,
+        ecodes.KEY_BACKSLASH,
+        ecodes.KEY_GRAVE,
     ]
+    + [getattr(ecodes, f"KEY_F{n}") for n in range(1, 13)]
     + [getattr(ecodes, f"KEY_{d}") for d in range(10)]
     + [getattr(ecodes, f"KEY_{c}") for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 )
@@ -141,30 +160,44 @@ class Config:
     def invert_fast_scroll(self) -> bool:
         return bool(self.data.get("invert_fast_scroll", False))
 
-    def match_rule(self, cls: str, name: str, caption: str) -> dict:
-        """Return matching rule dict for the active window."""
-        hay_class = f"{cls} {name}".lower()
-        hay_title = caption.lower()
-
-        for rule in self.data.get("app_rules", []):
-            if any(pat.lower() in hay_class for pat in rule.get("classes", []) if pat):
-                return rule
-            if any(pat.lower() in hay_title for pat in rule.get("titles", []) if pat):
-                return rule
-
+    def _default_scroll_rule(self, hay_class: str, hay_title: str) -> dict:
         for pat in self.data.get("passthrough_classes", []):
             if pat and pat.lower() in hay_class:
                 return {"name": "Passthrough", "action": "passthrough"}
         for pat in self.data.get("passthrough_titles", []):
             if pat and pat.lower() in hay_title:
                 return {"name": "Passthrough", "action": "passthrough"}
-
         return {
             "name": "Default",
             "action": "fast_scroll",
             "multiplier": self.fast_scroll_multiplier,
             "invert": self.invert_fast_scroll,
         }
+
+    def match_rule(self, cls: str, name: str, caption: str) -> dict:
+        """Return matching rule dict for the active window."""
+        hay_class = f"{cls} {name}".lower()
+        hay_title = caption.lower()
+
+        for rule in self.data.get("app_rules", []):
+            matched = any(
+                pat.lower() in hay_class for pat in rule.get("classes", []) if pat
+            ) or any(
+                pat.lower() in hay_title for pat in rule.get("titles", []) if pat
+            )
+            if matched:
+                if rule.get("action") == "default":
+                    base = self._default_scroll_rule(hay_class, hay_title)
+                    merged = dict(rule)
+                    merged["action"] = base["action"]
+                    if "multiplier" in base:
+                        merged["multiplier"] = base["multiplier"]
+                    if "invert" in base:
+                        merged["invert"] = base["invert"]
+                    return merged
+                return rule
+
+        return self._default_scroll_rule(hay_class, hay_title)
 
 
 class SideScrollMapper(dbus.service.Object):
@@ -187,6 +220,7 @@ class SideScrollMapper(dbus.service.Object):
         self.reconnect_timer_id: int | None = None
 
         self.held_modifier: int | None = None
+        self.held_button_keys: dict[int, list[int]] = {}
         self.modifier_release_timer_id: int | None = None
         self.pending_wheel_timers: list[int] = []
 
@@ -221,6 +255,7 @@ class SideScrollMapper(dbus.service.Object):
             )
             if self.held_modifier is not None:
                 self._release_modifier()
+            self._release_all_button_keys()
             self.active_rule = new_rule
 
     @dbus.service.method(INTERFACE_NAME, in_signature="sss", out_signature="")
@@ -326,6 +361,7 @@ class SideScrollMapper(dbus.service.Object):
 
     def _cleanup_mouse(self) -> None:
         self._release_modifier()
+        self._release_all_button_keys()
         if self.io_watch_id is not None:
             GLib.source_remove(self.io_watch_id)
             self.io_watch_id = None
@@ -368,8 +404,50 @@ class SideScrollMapper(dbus.service.Object):
             return False
         return True
 
+    def _release_button_keys(self, btn_code: int) -> None:
+        codes = self.held_button_keys.pop(btn_code, [])
+        if codes and self.vkey is not None:
+            for code in reversed(codes):
+                self.vkey.write(ecodes.EV_KEY, code, 0)
+            self.vkey.syn()
+
+    def _release_all_button_keys(self) -> None:
+        for btn_code in list(self.held_button_keys):
+            self._release_button_keys(btn_code)
+
+    def _handle_side_button(self, ev) -> None:
+        if ev.value == 2:
+            return
+        if ev.code == ecodes.BTN_SIDE:
+            action = self.active_rule.get("btn_side_action", "passthrough")
+            spec = self.active_rule.get("btn_side_key", "")
+        else:
+            action = self.active_rule.get("btn_extra_action", "passthrough")
+            spec = self.active_rule.get("btn_extra_key", "")
+
+        if action == "passthrough":
+            self.vmouse.write_event(ev)
+            return
+        if action == "disabled":
+            return
+        if action == "key":
+            if ev.value == 1:
+                self._release_button_keys(ev.code)
+                codes = parse_key_combo(spec)
+                if codes and self.vkey is not None:
+                    for code in codes:
+                        self.vkey.write(ecodes.EV_KEY, code, 1)
+                    self.vkey.syn()
+                    self.held_button_keys[ev.code] = codes
+            elif ev.value == 0:
+                self._release_button_keys(ev.code)
+
     def _handle_event(self, ev) -> None:
         if self.vmouse is None:
+            return
+
+        if ev.type == ecodes.EV_KEY and ev.code in (ecodes.BTN_SIDE, ecodes.BTN_EXTRA):
+            self._handle_side_button(ev)
             return
 
         if ev.type != ecodes.EV_REL or ev.code not in (
