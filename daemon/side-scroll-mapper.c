@@ -963,8 +963,14 @@ static gboolean try_connect_mouse(gpointer user_data) {
         }
 
         uint8_t relbits[(REL_MAX / 8) + 1] = {0};
+        uint8_t keybits[(KEY_MAX / 8) + 1] = {0};
         if (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbits)), relbits) < 0 ||
-            !BIT_TEST(relbits, REL_HWHEEL)) {
+            !BIT_TEST(relbits, REL_X) ||
+            !BIT_TEST(relbits, REL_Y) ||
+            !BIT_TEST(relbits, REL_WHEEL) ||
+            !BIT_TEST(relbits, REL_HWHEEL) ||
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0 ||
+            !BIT_TEST(keybits, BTN_LEFT)) {
             close(fd);
             continue;
         }
