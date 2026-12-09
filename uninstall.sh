@@ -4,6 +4,8 @@ set -euo pipefail
 systemctl --user stop side-scroll-mapper.service >/dev/null 2>&1 || true
 systemctl --user disable side-scroll-mapper.service >/dev/null 2>&1 || true
 
+rm -f "${HOME}/.local/bin/side-scroll-mapper"
+rm -f "${HOME}/.local/bin/side-scroll-gui"
 rm -f "${HOME}/.local/bin/side-scroll-mapper.py"
 rm -f "${HOME}/.local/bin/side-scroll-gui.py"
 rm -f "${HOME}/.config/systemd/user/side-scroll-mapper.service"

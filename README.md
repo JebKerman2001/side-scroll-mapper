@@ -1,38 +1,34 @@
 # Side Scroll Mapper
 
-Per-application horizontal scroll-wheel remapper and PyQt6 configuration GUI for **KDE Plasma 6 (Wayland)**.
+Lightweight **C** per-application mouse side-scroll & side-button remapper with a native **C++ / Qt6** configuration GUI for **KDE Plasma 6 (Wayland)**.
 
 Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
 - **Fast vertical scroll** (default `10x` speed) in browsers, file managers, documents, and general apps.
 - **Native horizontal passthrough** in apps that use side scrolling (video editors, audio/image editors, spreadsheets, code editors, terminals, and web equivalents matched by window title).
 - **Custom per-app profiles** (`app_rules`): bind any app or game to **Modifier + Mouse Wheel** (e.g. `Alt + Wheel` for Satisfactory hotbars), **Key Press (Left / Right)** (e.g. `KEY_PAGEUP` / `KEY_PAGEDOWN`, `KEY_LEFTCTRL+KEY_TAB`), custom-speed **Fast Vertical Scroll**, **Native Side Scroll**, or **Default** (to override side buttons only).
-- **Per-app side buttons (`BTN_SIDE` / `BTN_EXTRA`)**: optionally remap or disable the Back/Forward side buttons per profile without battling KDE System Settings (`kcminputrc` `[ButtonRebinds][Mouse]`). Buttons left on `passthrough` forward untouched so KDE bindings work as normal; overridden buttons suppress the raw mouse button event so KDE does not double-fire.
+- **Per-app side buttons (`BTN_SIDE` / `BTN_EXTRA`)**: optionally remap or disable Back/Forward side buttons per profile without battling KDE System Settings (`kcminputrc` `[ButtonRebinds][Mouse]`). Buttons left on `passthrough` forward untouched; overridden buttons suppress the raw mouse button event so KDE does not double-fire.
 
 ## How It Works
 
 1. A lightweight **KWin 6 script** (`kwin-script/`) listens for `workspace.windowActivated` and sends the active window's `resourceClass`, `resourceName`, and `caption` over the session D-Bus (`org.sidescrollmapper.Daemon`).
-2. The **Python `evdev` + `UInput` daemon** (`side-scroll-mapper.py`) grabs the physical mouse, forwards all normal buttons/movement/vertical wheel events untouched, and applies the matching profile or passthrough rule.
-3. The **PyQt6 GUI** (`side-scroll-gui.py`) displays live status (service state, active mode, grabbed device, current window), lets you start/stop/restart the service, add the last focused app as a custom profile or passthrough app in one click, and edit all rules with instant D-Bus reload.
+2. The **C `evdev` + `uinput` + `GDBus` daemon** (`daemon/side-scroll-mapper.c`, ~2-4 MB RSS) grabs the physical mouse, forwards all normal buttons/movement/vertical wheel events untouched, and applies the matching profile or passthrough rule.
+3. The **C++ / Qt6 GUI** (`gui/main.cpp`) displays live status (service state, active mode, grabbed device, current window, KDE rebinds), lets you start/stop/restart the service, add the last focused app as a custom profile or passthrough app in one click, and edit all rules with instant D-Bus reload.
 
 ## Requirements
 
 - Linux with **KDE Plasma 6 (Wayland)** (`kwriteconfig6`, `qdbus-qt6`)
-- Python 3.10+
-- System packages (Fedora package names shown):
-  - `python3-evdev`
-  - `python3-dbus`
-  - `python3-gobject`
-  - `python3-pyqt6` (distro package recommended so Qt6 uses native KDE Plasma 6 Breeze/Union theming instead of a pip wheel's Fusion fallback)
+- Daemon build dependencies: `gcc`, `make`, `pkg-config`, `glib2-devel` (already present on most Fedora workstations)
+- GUI build dependencies (optional if configuring via JSON): `gcc-c++`, `cmake`, `qt6-qtbase-devel`
 - Read/write access to your mouse `/dev/input/event*` node (via udev `uaccess` rule) and `/dev/uinput`.
 
 ## Installation
 
-1. Install dependencies (Fedora example):
+1. Install build dependencies (Fedora example):
    ```bash
-   sudo dnf install -y python3-evdev python3-dbus python3-gobject python3-pyqt6
+   sudo dnf install -y gcc make pkgconf-pkg-config glib2-devel gcc-c++ cmake qt6-qtbase-devel
    ```
 
-2. Run the user-space installer:
+2. Clone, build, and install:
    ```bash
    git clone https://github.com/JebKerman2001/side-scroll-mapper.git
    cd side-scroll-mapper
@@ -54,7 +50,7 @@ Turns a mouse's side scroll wheel (`REL_HWHEEL` / `REL_HWHEEL_HI_RES`) into:
 
 5. Launch **Side Scroll Mapper** from KRunner / KDE Application Launcher, or run:
    ```bash
-   ~/.local/bin/side-scroll-gui.py
+   ~/.local/bin/side-scroll-gui
    ```
 
 ## Configuration

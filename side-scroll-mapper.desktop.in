@@ -2,7 +2,7 @@
 Type=Application
 Name=Side Scroll Mapper
 Comment=Configure per-application side-scroll mouse behavior
-Exec=/usr/bin/python3 @HOME@/.local/bin/side-scroll-gui.py
+Exec=@HOME@/.local/bin/side-scroll-gui
 Icon=input-mouse
 Terminal=false
 Categories=Settings;HardwareSettings;Qt;

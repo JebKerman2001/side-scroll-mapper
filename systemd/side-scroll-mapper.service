@@ -5,7 +5,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 %h/.local/bin/side-scroll-mapper.py
+ExecStart=%h/.local/bin/side-scroll-mapper
 Restart=on-failure
 RestartSec=3
 
