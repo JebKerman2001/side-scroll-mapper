@@ -82,45 +82,67 @@ QStringList splitCommaList(const QString &text) {
     return out;
 }
 
-QString formatRuleDetails(const QJsonObject &rule) {
+QString formatScrollSummary(const QJsonObject &rule) {
     const QString action = rule.value("action").toString("fast_scroll");
     const QString inv = rule.value("invert").toBool(false) ? " (inverted)" : "";
-    QString scrollDesc;
     if (action == "modifier_wheel") {
         QString mod = rule.value("modifier").toString("KEY_LEFTALT");
         mod.remove("KEY_LEFT");
-        scrollDesc = mod.at(0).toUpper() + mod.mid(1).toLower() + " + Wheel" + inv;
-    } else if (action == "fast_scroll") {
-        scrollDesc = QString::number(rule.value("multiplier").toInt(10)) + "x vertical" + inv;
-    } else if (action == "keys") {
+        return mod.at(0).toUpper() + mod.mid(1).toLower() + " + Wheel" + inv;
+    }
+    if (action == "fast_scroll") {
+        return QString::number(rule.value("multiplier").toInt(10)) + "x vertical" + inv;
+    }
+    if (action == "keys") {
         QString l = rule.value("key_left").toString();
         QString r = rule.value("key_right").toString();
-        scrollDesc = (l.isEmpty() ? "-" : l) + " / " + (r.isEmpty() ? "-" : r);
-    } else if (action == "default") {
-        scrollDesc = "Default scroll";
-    } else {
-        scrollDesc = "Native horizontal scroll";
+        return (l.isEmpty() ? "-" : l) + " / " + (r.isEmpty() ? "-" : r);
     }
+    if (action == "default") {
+        return "Default scroll";
+    }
+    return "Native horizontal";
+}
 
-    QStringList btnParts;
-    const QString bSide = rule.value("btn_side_action").toString("passthrough");
-    if (bSide == "key") {
-        QString k = rule.value("btn_side_key").toString();
-        btnParts << ("Back: " + (k.isEmpty() ? "?" : k));
-    } else if (bSide == "disabled") {
-        btnParts << "Back: Disabled";
+QString formatButtonSummary(const QJsonObject &rule, const QString &prefix) {
+    const QString act = rule.value(prefix + "_action").toString("default");
+    if (act == "key") {
+        QString k = rule.value(prefix + "_key").toString();
+        return k.isEmpty() ? "Key (?)" : k;
     }
-    const QString bExtra = rule.value("btn_extra_action").toString("passthrough");
-    if (bExtra == "key") {
-        QString k = rule.value("btn_extra_key").toString();
-        btnParts << ("Fwd: " + (k.isEmpty() ? "?" : k));
-    } else if (bExtra == "disabled") {
-        btnParts << "Fwd: Disabled";
+    if (act == "disabled") return "Disabled";
+    if (act == "passthrough") return "Passthrough";
+    return "Global default";
+}
+
+QWidget *buildSideButtonControls(QWidget *parent, bool allowDefault,
+                                 const QString &act, const QString &keyVal,
+                                 QComboBox *&comboOut, QLineEdit *&editOut) {
+    auto *w = new QWidget(parent);
+    auto *hl = new QHBoxLayout(w);
+    hl->setContentsMargins(0, 0, 0, 0);
+
+    comboOut = new QComboBox(w);
+    if (allowDefault) {
+        comboOut->addItem("Inherit Global Default", "default");
     }
-    if (!btnParts.isEmpty()) {
-        return scrollDesc + " | " + btnParts.join(", ");
-    }
-    return scrollDesc;
+    comboOut->addItem("Passthrough (KDE / App default)", "passthrough");
+    comboOut->addItem("Key / Combo", "key");
+    comboOut->addItem("Disabled", "disabled");
+    int idx = comboOut->findData(act);
+    comboOut->setCurrentIndex(qMax(0, idx));
+
+    editOut = new QLineEdit(keyVal, w);
+    editOut->setPlaceholderText("e.g. KEY_F1 or KEY_LEFTCTRL+KEY_Z");
+    editOut->setEnabled(comboOut->currentData().toString() == "key");
+    QObject::connect(comboOut, QOverload<int>::of(&QComboBox::currentIndexChanged), w,
+                     [comboOut, editOut](int) {
+                         editOut->setEnabled(comboOut->currentData().toString() == "key");
+                     });
+
+    hl->addWidget(comboOut);
+    hl->addWidget(editOut);
+    return w;
 }
 
 } // namespace
@@ -207,14 +229,14 @@ public:
     explicit RuleEditorDialog(const QJsonObject &rule = {}, QWidget *parent = nullptr)
         : QDialog(parent) {
         setWindowTitle("App Profile");
-        resize(500, 480);
+        resize(780, 420);
 
         auto *layout = new QVBoxLayout(this);
-        auto *form = new QFormLayout();
+        auto *topForm = new QFormLayout();
 
         nameEdit_ = new QLineEdit(rule.value("name").toString(), this);
         nameEdit_->setPlaceholderText("e.g. Satisfactory, Firefox, Blender");
-        form->addRow("Profile Name:", nameEdit_);
+        topForm->addRow("Profile Name:", nameEdit_);
 
         QStringList clsList, titleList;
         for (const QJsonValue &v : rule.value("classes").toArray()) clsList << v.toString();
@@ -222,13 +244,21 @@ public:
 
         classesEdit_ = new QLineEdit(clsList.join(", "), this);
         classesEdit_->setPlaceholderText("Comma-separated classes (e.g. steam_app_526870)");
-        form->addRow("Window Classes:", classesEdit_);
+        topForm->addRow("Window Classes:", classesEdit_);
 
         titlesEdit_ = new QLineEdit(titleList.join(", "), this);
         titlesEdit_->setPlaceholderText("Comma-separated title substrings (optional)");
-        form->addRow("Window Titles:", titlesEdit_);
+        topForm->addRow("Window Titles:", titlesEdit_);
+        layout->addLayout(topForm);
 
-        actionCombo_ = new QComboBox(this);
+        // Two equal side-by-side panels: Side Scroll Wheel & Side Buttons
+        auto *panels = new QHBoxLayout();
+
+        auto *scrollGroup = new QGroupBox("Side Scroll Wheel", this);
+        auto *scrollLayout = new QVBoxLayout(scrollGroup);
+        auto *scrollForm = new QFormLayout();
+
+        actionCombo_ = new QComboBox(scrollGroup);
         actionCombo_->addItem("Modifier + Mouse Wheel", "modifier_wheel");
         actionCombo_->addItem("Fast Vertical Scroll", "fast_scroll");
         actionCombo_->addItem("Key Press (Left / Right)", "keys");
@@ -236,12 +266,12 @@ public:
         actionCombo_->addItem("Default (Keep normal scroll)", "default");
         int aIdx = actionCombo_->findData(rule.value("action").toString("modifier_wheel"));
         actionCombo_->setCurrentIndex(qMax(0, aIdx));
-        form->addRow("Action:", actionCombo_);
+        scrollForm->addRow("Action:", actionCombo_);
+        scrollLayout->addLayout(scrollForm);
 
-        layout->addLayout(form);
-
-        stack_ = new QStackedWidget(this);
-        layout->addWidget(stack_);
+        stack_ = new QStackedWidget(scrollGroup);
+        scrollLayout->addWidget(stack_);
+        panels->addWidget(scrollGroup, 1);
 
         // Page 0: modifier_wheel
         auto *modPage = new QWidget(this);
@@ -317,18 +347,21 @@ public:
                 stack_, &QStackedWidget::setCurrentIndex);
         stack_->setCurrentIndex(actionCombo_->currentIndex());
 
-        // Side Buttons
-        auto *btnGroup = new QGroupBox("Side Buttons (Optional Per-App Override)", this);
+        // Side Buttons (right panel)
+        auto *btnGroup = new QGroupBox("Side Buttons", this);
         auto *btnForm = new QFormLayout(btnGroup);
         btnForm->addRow("Back (BTN_SIDE):",
-                        buildSideButtonRow(rule.value("btn_side_action").toString("passthrough"),
-                                           rule.value("btn_side_key").toString(),
-                                           btnSideCombo_, btnSideEdit_));
+                        buildSideButtonControls(btnGroup, true,
+                                                rule.value("btn_side_action").toString("default"),
+                                                rule.value("btn_side_key").toString(),
+                                                btnSideCombo_, btnSideEdit_));
         btnForm->addRow("Forward (BTN_EXTRA):",
-                        buildSideButtonRow(rule.value("btn_extra_action").toString("passthrough"),
-                                           rule.value("btn_extra_key").toString(),
-                                           btnExtraCombo_, btnExtraEdit_));
-        layout->addWidget(btnGroup);
+                        buildSideButtonControls(btnGroup, true,
+                                                rule.value("btn_extra_action").toString("default"),
+                                                rule.value("btn_extra_key").toString(),
+                                                btnExtraCombo_, btnExtraEdit_));
+        panels->addWidget(btnGroup, 1);
+        layout->addLayout(panels);
 
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         connect(buttons, &QDialogButtonBox::accepted, this, &RuleEditorDialog::onAccept);
@@ -359,29 +392,6 @@ public:
     }
 
 private:
-    QWidget *buildSideButtonRow(const QString &act, const QString &keyVal,
-                                QComboBox *&comboOut, QLineEdit *&editOut) {
-        auto *w = new QWidget(this);
-        auto *hl = new QHBoxLayout(w);
-        hl->setContentsMargins(0, 0, 0, 0);
-
-        comboOut = new QComboBox(w);
-        comboOut->addItem("Passthrough (KDE / App default)", "passthrough");
-        comboOut->addItem("Key / Combo", "key");
-        comboOut->addItem("Disabled", "disabled");
-        comboOut->setCurrentIndex(qMax(0, comboOut->findData(act)));
-
-        editOut = new QLineEdit(keyVal, w);
-        editOut->setPlaceholderText("e.g. KEY_F1 or KEY_LEFTCTRL+KEY_Z");
-        editOut->setEnabled(comboOut->currentData().toString() == "key");
-        connect(comboOut, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [comboOut, editOut](int) { editOut->setEnabled(comboOut->currentData().toString() == "key"); });
-
-        hl->addWidget(comboOut);
-        hl->addWidget(editOut);
-        return w;
-    }
-
     void onAccept() {
         if (nameEdit_->text().trimmed().isEmpty()) {
             QMessageBox::warning(this, "Validation", "Profile Name cannot be empty.");
@@ -480,15 +490,27 @@ private:
     }
 
     QGroupBox *buildDefaultGroup() {
-        auto *group = new QGroupBox("Default Fast Scroll (All Other Apps)", this);
+        auto *group = new QGroupBox("Global Defaults (All Other Apps)", this);
         auto *form = new QFormLayout(group);
 
-        multiplierSpin_ = new QSpinBox(group);
+        auto *scrollRow = new QWidget(group);
+        auto *scrollHl = new QHBoxLayout(scrollRow);
+        scrollHl->setContentsMargins(0, 0, 0, 0);
+        multiplierSpin_ = new QSpinBox(scrollRow);
         multiplierSpin_->setRange(1, 50);
-        form->addRow("Fast scroll multiplier:", multiplierSpin_);
+        multiplierSpin_->setSuffix("x vertical");
+        invertFastCb_ = new QCheckBox("Invert direction", scrollRow);
+        scrollHl->addWidget(multiplierSpin_);
+        scrollHl->addWidget(invertFastCb_);
+        scrollHl->addStretch();
+        form->addRow("Side Scroll:", scrollRow);
 
-        invertFastCb_ = new QCheckBox("Invert fast scroll direction", group);
-        form->addRow("", invertFastCb_);
+        form->addRow("Back (BTN_SIDE):",
+                     buildSideButtonControls(group, false, "passthrough", "",
+                                             defBtnSideCombo_, defBtnSideEdit_));
+        form->addRow("Forward (BTN_EXTRA):",
+                     buildSideButtonControls(group, false, "passthrough", "",
+                                             defBtnExtraCombo_, defBtnExtraEdit_));
         return group;
     }
 
@@ -497,8 +519,9 @@ private:
 
         auto *profilesTab = new QWidget(tabs);
         auto *pLayout = new QVBoxLayout(profilesTab);
-        rulesTable_ = new QTableWidget(0, 4, profilesTab);
-        rulesTable_->setHorizontalHeaderLabels({"Profile", "Match", "Action", "Details"});
+        rulesTable_ = new QTableWidget(0, 5, profilesTab);
+        rulesTable_->setHorizontalHeaderLabels(
+            {"Profile", "Match", "Side Scroll", "Back (BTN_SIDE)", "Forward (BTN_EXTRA)"});
         rulesTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
         rulesTable_->setSelectionMode(QAbstractItemView::SingleSelection);
         rulesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -548,25 +571,18 @@ private:
     }
 
     void refreshRulesTable() {
-        static const QMap<QString, QString> actionLabels{
-            {"modifier_wheel", "Modifier + Wheel"},
-            {"fast_scroll", "Fast Vertical Scroll"},
-            {"keys", "Key Press"},
-            {"passthrough", "Native Side Scroll"},
-            {"default", "Default Scroll"},
-        };
         rulesTable_->setRowCount(appRules_.size());
         for (int row = 0; row < appRules_.size(); ++row) {
             QJsonObject rule = appRules_[row].toObject();
             QStringList matches;
             for (const QJsonValue &v : rule.value("classes").toArray()) matches << v.toString();
             for (const QJsonValue &v : rule.value("titles").toArray()) matches << v.toString();
-            QString act = rule.value("action").toString("fast_scroll");
 
             rulesTable_->setItem(row, 0, new QTableWidgetItem(rule.value("name").toString()));
             rulesTable_->setItem(row, 1, new QTableWidgetItem(matches.join(", ")));
-            rulesTable_->setItem(row, 2, new QTableWidgetItem(actionLabels.value(act, act)));
-            rulesTable_->setItem(row, 3, new QTableWidgetItem(formatRuleDetails(rule)));
+            rulesTable_->setItem(row, 2, new QTableWidgetItem(formatScrollSummary(rule)));
+            rulesTable_->setItem(row, 3, new QTableWidgetItem(formatButtonSummary(rule, "btn_side")));
+            rulesTable_->setItem(row, 4, new QTableWidgetItem(formatButtonSummary(rule, "btn_extra")));
         }
     }
 
@@ -698,6 +714,15 @@ private:
         configData_ = QJsonDocument::fromJson(f.readAll()).object();
         multiplierSpin_->setValue(configData_.value("fast_scroll_multiplier").toInt(10));
         invertFastCb_->setChecked(configData_.value("invert_fast_scroll").toBool(false));
+
+        int sIdx = defBtnSideCombo_->findData(configData_.value("default_btn_side_action").toString("passthrough"));
+        defBtnSideCombo_->setCurrentIndex(qMax(0, sIdx));
+        defBtnSideEdit_->setText(configData_.value("default_btn_side_key").toString());
+
+        int eIdx = defBtnExtraCombo_->findData(configData_.value("default_btn_extra_action").toString("passthrough"));
+        defBtnExtraCombo_->setCurrentIndex(qMax(0, eIdx));
+        defBtnExtraEdit_->setText(configData_.value("default_btn_extra_key").toString());
+
         appRules_ = configData_.value("app_rules").toArray();
         refreshRulesTable();
         passClasses_->setItems(configData_.value("passthrough_classes").toArray());
@@ -711,6 +736,10 @@ private:
             {"device_product", configData_.value("device_product").toString("")},
             {"fast_scroll_multiplier", multiplierSpin_->value()},
             {"invert_fast_scroll", invertFastCb_->isChecked()},
+            {"default_btn_side_action", defBtnSideCombo_->currentData().toString()},
+            {"default_btn_side_key", defBtnSideEdit_->text().trimmed()},
+            {"default_btn_extra_action", defBtnExtraCombo_->currentData().toString()},
+            {"default_btn_extra_key", defBtnExtraEdit_->text().trimmed()},
             {"app_rules", appRules_},
             {"passthrough_classes", passClasses_->items()},
             {"passthrough_titles", passTitles_->items()},
@@ -751,6 +780,10 @@ private:
 
     QSpinBox *multiplierSpin_ = nullptr;
     QCheckBox *invertFastCb_ = nullptr;
+    QComboBox *defBtnSideCombo_ = nullptr;
+    QLineEdit *defBtnSideEdit_ = nullptr;
+    QComboBox *defBtnExtraCombo_ = nullptr;
+    QLineEdit *defBtnExtraEdit_ = nullptr;
     QTableWidget *rulesTable_ = nullptr;
     PatternListWidget *passClasses_ = nullptr;
     PatternListWidget *passTitles_ = nullptr;

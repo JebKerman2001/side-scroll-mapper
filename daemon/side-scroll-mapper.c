@@ -346,7 +346,8 @@ typedef enum {
 typedef enum {
     BTN_PASSTHROUGH,
     BTN_KEY,
-    BTN_DISABLED
+    BTN_DISABLED,
+    BTN_DEFAULT
 } ButtonAction;
 
 typedef struct {
@@ -379,6 +380,10 @@ typedef struct {
     uint16_t product_id;
     int fast_scroll_multiplier;
     bool invert_fast_scroll;
+    ButtonAction default_btn_side_action;
+    char *default_btn_side_key;
+    ButtonAction default_btn_extra_action;
+    char *default_btn_extra_key;
     AppRule *rules;
     size_t rules_len;
     char **pass_classes;
@@ -405,10 +410,12 @@ static const char *scroll_action_name(ScrollAction a) {
     }
 }
 
-static ButtonAction parse_btn_action(const char *s) {
+static ButtonAction parse_btn_action(const char *s, ButtonAction fallback) {
+    if (strcmp(s, "passthrough") == 0) return BTN_PASSTHROUGH;
     if (strcmp(s, "key") == 0) return BTN_KEY;
     if (strcmp(s, "disabled") == 0) return BTN_DISABLED;
-    return BTN_PASSTHROUGH;
+    if (strcmp(s, "default") == 0) return BTN_DEFAULT;
+    return fallback;
 }
 
 static void free_str_arr(char **arr, size_t len) {
@@ -429,6 +436,10 @@ static void copy_str_arr(const JsonVal *arr, char ***out, size_t *out_len) {
 }
 
 static void config_clear_data(Config *cfg) {
+    free(cfg->default_btn_side_key);
+    cfg->default_btn_side_key = NULL;
+    free(cfg->default_btn_extra_key);
+    cfg->default_btn_extra_key = NULL;
     for (size_t i = 0; i < cfg->rules_len; i++) {
         free(cfg->rules[i].name);
         free_str_arr(cfg->rules[i].classes, cfg->rules[i].classes_len);
@@ -492,6 +503,14 @@ static void config_reload(Config *cfg, bool force) {
 
     cfg->fast_scroll_multiplier = obj_int(root, "fast_scroll_multiplier", 10);
     cfg->invert_fast_scroll = obj_bool(root, "invert_fast_scroll", false);
+    cfg->default_btn_side_action = parse_btn_action(
+        obj_str(root, "default_btn_side_action", "passthrough"), BTN_PASSTHROUGH);
+    if (cfg->default_btn_side_action == BTN_DEFAULT) cfg->default_btn_side_action = BTN_PASSTHROUGH;
+    cfg->default_btn_side_key = strdup(obj_str(root, "default_btn_side_key", ""));
+    cfg->default_btn_extra_action = parse_btn_action(
+        obj_str(root, "default_btn_extra_action", "passthrough"), BTN_PASSTHROUGH);
+    if (cfg->default_btn_extra_action == BTN_DEFAULT) cfg->default_btn_extra_action = BTN_PASSTHROUGH;
+    cfg->default_btn_extra_key = strdup(obj_str(root, "default_btn_extra_key", ""));
 
     const JsonVal *rules_val = obj_get(root, "app_rules");
     if (rules_val && rules_val->type == J_ARR && rules_val->arr_len > 0) {
@@ -512,9 +531,9 @@ static void config_reload(Config *cfg, bool force) {
             dst->hold_ms = obj_int(r, "hold_ms", 80);
             dst->key_left = strdup(obj_str(r, "key_left", ""));
             dst->key_right = strdup(obj_str(r, "key_right", ""));
-            dst->btn_side_action = parse_btn_action(obj_str(r, "btn_side_action", "passthrough"));
+            dst->btn_side_action = parse_btn_action(obj_str(r, "btn_side_action", "default"), BTN_DEFAULT);
             dst->btn_side_key = strdup(obj_str(r, "btn_side_key", ""));
-            dst->btn_extra_action = parse_btn_action(obj_str(r, "btn_extra_action", "passthrough"));
+            dst->btn_extra_action = parse_btn_action(obj_str(r, "btn_extra_action", "default"), BTN_DEFAULT);
             dst->btn_extra_key = strdup(obj_str(r, "btn_extra_key", ""));
         }
     }
@@ -568,10 +587,10 @@ static EffectiveRule resolve_rule(const Config *cfg, const char *cls, const char
     eff.hold_ms = 80;
     eff.key_left = "";
     eff.key_right = "";
-    eff.btn_side_action = BTN_PASSTHROUGH;
-    eff.btn_side_key = "";
-    eff.btn_extra_action = BTN_PASSTHROUGH;
-    eff.btn_extra_key = "";
+    eff.btn_side_action = cfg->default_btn_side_action;
+    eff.btn_side_key = cfg->default_btn_side_key ? cfg->default_btn_side_key : "";
+    eff.btn_extra_action = cfg->default_btn_extra_action;
+    eff.btn_extra_key = cfg->default_btn_extra_key ? cfg->default_btn_extra_key : "";
 
     for (size_t i = 0; i < cfg->rules_len; i++) {
         const AppRule *r = &cfg->rules[i];
@@ -588,10 +607,14 @@ static EffectiveRule resolve_rule(const Config *cfg, const char *cls, const char
                 eff.key_left = r->key_left;
                 eff.key_right = r->key_right;
             }
-            eff.btn_side_action = r->btn_side_action;
-            eff.btn_side_key = r->btn_side_key;
-            eff.btn_extra_action = r->btn_extra_action;
-            eff.btn_extra_key = r->btn_extra_key;
+            if (r->btn_side_action != BTN_DEFAULT) {
+                eff.btn_side_action = r->btn_side_action;
+                eff.btn_side_key = r->btn_side_key;
+            }
+            if (r->btn_extra_action != BTN_DEFAULT) {
+                eff.btn_extra_action = r->btn_extra_action;
+                eff.btn_extra_key = r->btn_extra_key;
+            }
             break;
         }
     }

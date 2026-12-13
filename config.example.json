@@ -3,6 +3,10 @@
   "device_product": "",
   "fast_scroll_multiplier": 10,
   "invert_fast_scroll": false,
+  "default_btn_side_action": "passthrough",
+  "default_btn_side_key": "",
+  "default_btn_extra_action": "passthrough",
+  "default_btn_extra_key": "",
   "app_rules": [
     {
       "name": "Satisfactory (Example)",
@@ -22,9 +26,9 @@
       "hold_ms": 80,
       "key_left": "",
       "key_right": "",
-      "btn_side_action": "passthrough",
+      "btn_side_action": "default",
       "btn_side_key": "",
-      "btn_extra_action": "passthrough",
+      "btn_extra_action": "default",
       "btn_extra_key": ""
     }
   ],

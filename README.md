@@ -60,9 +60,10 @@ Config is stored at `~/.config/side-scroll-mapper/config.json` (created from `co
 - `device_vendor` / `device_product`: 4-hex-digit USB IDs (e.g. `"248a"`, `"8073"`), or `""` to auto-detect the first mouse advertising `REL_HWHEEL`.
 - `fast_scroll_multiplier`: Default vertical scroll multiplier (default `10`).
 - `invert_fast_scroll`: Flip default vertical scroll direction.
+- `default_btn_side_action` / `default_btn_extra_action`: Global default for Back/Forward side buttons (`"passthrough"`, `"key"`, or `"disabled"`) with `default_btn_side_key` / `default_btn_extra_key`.
 - `app_rules`: Ordered list of per-app profiles, each matching `classes` or `titles` and applying:
   - Scroll `action`: `modifier_wheel` (`modifier`, `delay_ms`, `hold_ms`, `invert`), `fast_scroll` (`multiplier`, `invert`), `keys` (`key_left`, `key_right`, e.g. `"KEY_LEFTCTRL+KEY_TAB"`), `passthrough`, or `default` (keep normal default/passthrough scroll).
-  - Optional side buttons: `btn_side_action` / `btn_extra_action` (`"passthrough"`, `"key"`, or `"disabled"`) and `btn_side_key` / `btn_extra_key` (e.g. `"KEY_F1"`, `"KEY_LEFTCTRL+KEY_Z"`). When set to `"key"` or `"disabled"`, the raw button event is suppressed so it never conflicts with KDE System Settings.
+  - Side buttons: `btn_side_action` / `btn_extra_action` (`"default"` to inherit global default, `"passthrough"`, `"key"`, or `"disabled"`) and `btn_side_key` / `btn_extra_key` (e.g. `"KEY_F1"`, `"KEY_LEFTCTRL+KEY_Z"`). When set to `"key"` or `"disabled"`, the raw button event is suppressed so it never conflicts with KDE System Settings.
 - `passthrough_classes` / `passthrough_titles`: Case-insensitive substring matches for apps that should keep native horizontal scrolling.
 
 ## Useful Commands
