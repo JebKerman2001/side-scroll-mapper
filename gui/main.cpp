@@ -44,33 +44,30 @@ QString configPath() {
     return QDir::homePath() + "/.config/side-scroll-mapper/config.json";
 }
 
-QString readKdeButtonRebinds() {
-    QFile f(QDir::homePath() + "/.config/kcminputrc");
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return "None detected (all side buttons follow app defaults)";
+QString readKdeButtonRebind(const QString &keyName) {
+    QProcess proc;
+    proc.start("kreadconfig6",
+               {"--file", "kcminputrc", "--group", "ButtonRebinds", "--group", "Mouse", "--key", keyName});
+    proc.waitForFinished(1500);
+    QString val = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    if (val.startsWith("Key,", Qt::CaseInsensitive)) {
+        val = val.mid(4);
     }
-    QTextStream in(&f);
-    bool inSection = false;
-    QString b1, b2;
-    while (!in.atEnd()) {
-        QString line = in.readLine().trimmed();
-        if (line.startsWith('[')) {
-            inSection = (line == "[ButtonRebinds][Mouse]");
-            continue;
-        }
-        if (!inSection || line.isEmpty() || line.startsWith('#')) continue;
-        auto eq = line.indexOf('=');
-        if (eq <= 0) continue;
-        QString key = line.left(eq).trimmed();
-        QString val = line.mid(eq + 1).trimmed();
-        if (key == "ExtraButton1") b1 = val;
-        else if (key == "ExtraButton2") b2 = val;
+    return val;
+}
+
+void writeKdeButtonRebind(const QString &keyName, const QString &shortcut) {
+    QProcess proc;
+    if (shortcut.isEmpty()) {
+        proc.start("kwriteconfig6",
+                   {"--file", "kcminputrc", "--group", "ButtonRebinds", "--group", "Mouse",
+                    "--key", keyName, "--delete"});
+    } else {
+        proc.start("kwriteconfig6",
+                   {"--file", "kcminputrc", "--group", "ButtonRebinds", "--group", "Mouse",
+                    "--key", keyName, "Key," + shortcut});
     }
-    QStringList parts;
-    if (!b1.isEmpty()) parts << ("Back=" + b1);
-    if (!b2.isEmpty()) parts << ("Forward=" + b2);
-    if (parts.isEmpty()) return "None detected";
-    return parts.join(", ") + " (Passthrough preserves these; overrides suppress raw button)";
+    proc.waitForFinished(1500);
 }
 
 QStringList splitCommaList(const QString &text) {
@@ -104,110 +101,73 @@ QString formatScrollSummary(const QJsonObject &rule) {
     return "Native horizontal";
 }
 
-struct ButtonPreset {
-    const char *label;
-    const char *action;
-    const char *key;
-};
-
-constexpr ButtonPreset BUTTON_PRESETS[] = {
-    {"KDE / App Default", "passthrough", ""},
-    {"Copy (Ctrl+C)", "key", "KEY_LEFTCTRL+KEY_C"},
-    {"Paste (Ctrl+V)", "key", "KEY_LEFTCTRL+KEY_V"},
-    {"Undo (Ctrl+Z)", "key", "KEY_LEFTCTRL+KEY_Z"},
-    {"Redo (Ctrl+Shift+Z)", "key", "KEY_LEFTCTRL+KEY_LEFTSHIFT+KEY_Z"},
-    {"Browser Back (Alt+Left)", "key", "KEY_LEFTALT+KEY_LEFT"},
-    {"Browser Forward (Alt+Right)", "key", "KEY_LEFTALT+KEY_RIGHT"},
-    {"Previous Tab (Ctrl+Shift+Tab)", "key", "KEY_LEFTCTRL+KEY_LEFTSHIFT+KEY_TAB"},
-    {"Next Tab (Ctrl+Tab)", "key", "KEY_LEFTCTRL+KEY_TAB"},
-    {"Mute / Unmute", "key", "KEY_MUTE"},
-    {"Play / Pause", "key", "KEY_PLAYPAUSE"},
-    {"Custom Key / Combo...", "custom", ""},
-    {"Do Nothing (Disable)", "disabled", ""},
+const QStringList SHORTCUT_PRESETS = {
+    "Shift+Ins",
+    "Ctrl+Ins",
+    "Ctrl+C",
+    "Ctrl+V",
+    "Ctrl+Z",
+    "Ctrl+Shift+Z",
+    "Alt+Left",
+    "Alt+Right",
+    "Ctrl+Shift+Tab",
+    "Ctrl+Tab",
+    "Mute",
+    "PlayPause",
 };
 
 QString formatButtonSummary(const QJsonObject &rule, const QString &prefix) {
     const QString act = rule.value(prefix + "_action").toString("default");
     if (act == "default") return "Global default";
-    if (act == "disabled") return "Do Nothing";
-    if (act == "passthrough") return "KDE / App Default";
+    if (act == "disabled") return "Disabled";
+    if (act == "passthrough") return "KDE / App default";
     if (act == "key") {
         QString k = rule.value(prefix + "_key").toString().trimmed();
-        for (const auto &p : BUTTON_PRESETS) {
-            if (QString::fromLatin1(p.action) == "key" &&
-                k.compare(QString::fromLatin1(p.key), Qt::CaseInsensitive) == 0) {
-                return QString::fromLatin1(p.label);
-            }
-        }
-        return k.isEmpty() ? "Custom (?)" : k;
+        return k.isEmpty() ? "Global default" : k;
     }
     return "Global default";
 }
 
-void selectButtonPreset(QComboBox *combo, QLineEdit *edit, const QString &act, const QString &keyVal) {
-    QString targetData = act;
-    if (act == "key") {
-        QString trimmed = keyVal.trimmed();
-        bool matched = false;
-        for (const auto &p : BUTTON_PRESETS) {
-            if (QString::fromLatin1(p.action) == "key" &&
-                trimmed.compare(QString::fromLatin1(p.key), Qt::CaseInsensitive) == 0) {
-                targetData = QString("key:") + p.key;
-                matched = true;
-                break;
-            }
-        }
-        if (!matched) {
-            targetData = "custom";
-            edit->setText(trimmed);
-        }
+QComboBox *buildEditableShortcutCombo(QWidget *parent, bool isAppProfile,
+                                      const QString &act, const QString &keyVal) {
+    auto *combo = new QComboBox(parent);
+    combo->setEditable(true);
+    combo->setInsertPolicy(QComboBox::NoInsert);
+    if (isAppProfile) {
+        combo->addItem("(Global Default)");
+    } else {
+        combo->addItem("");
     }
-    int idx = combo->findData(targetData);
-    combo->setCurrentIndex(qMax(0, idx));
-    edit->setVisible(combo->currentData().toString() == "custom");
+    combo->addItems(SHORTCUT_PRESETS);
+    if (isAppProfile) {
+        combo->addItem("Disabled");
+    }
+    if (auto *le = combo->lineEdit()) {
+        le->setClearButtonEnabled(true);
+        le->setPlaceholderText(isAppProfile
+                                   ? "Type shortcut (e.g. Ctrl+Z, F1) or leave (Global Default)"
+                                   : "Type shortcut (e.g. Shift+Ins, Ctrl+C) or leave empty");
+    }
+
+    if (isAppProfile) {
+        if (act == "disabled") combo->setCurrentText("Disabled");
+        else if (act == "key" && !keyVal.trimmed().isEmpty()) combo->setCurrentText(keyVal.trimmed());
+        else combo->setCurrentText("(Global Default)");
+    } else {
+        combo->setCurrentText(keyVal.trimmed());
+    }
+    return combo;
 }
 
-std::pair<QString, QString> readButtonSelection(const QComboBox *combo, const QLineEdit *edit) {
-    QString data = combo->currentData().toString();
-    if (data.startsWith("key:")) {
-        return {"key", data.mid(4)};
+std::pair<QString, QString> readAppButtonCombo(const QComboBox *combo) {
+    QString txt = combo->currentText().trimmed();
+    if (txt.isEmpty() || txt.compare("(Global Default)", Qt::CaseInsensitive) == 0) {
+        return {"default", ""};
     }
-    if (data == "custom") {
-        return {"key", edit->text().trimmed()};
+    if (txt.compare("Disabled", Qt::CaseInsensitive) == 0) {
+        return {"disabled", ""};
     }
-    return {data, ""};
-}
-
-QWidget *buildSideButtonControls(QWidget *parent, bool allowDefault,
-                                 const QString &act, const QString &keyVal,
-                                 QComboBox *&comboOut, QLineEdit *&editOut) {
-    auto *w = new QWidget(parent);
-    auto *hl = new QHBoxLayout(w);
-    hl->setContentsMargins(0, 0, 0, 0);
-
-    comboOut = new QComboBox(w);
-    if (allowDefault) {
-        comboOut->addItem("Inherit Global Default", "default");
-    }
-    for (const auto &p : BUTTON_PRESETS) {
-        QString data = (QString::fromLatin1(p.action) == "key")
-                           ? (QString("key:") + p.key)
-                           : QString::fromLatin1(p.action);
-        comboOut->addItem(QString::fromLatin1(p.label), data);
-    }
-
-    editOut = new QLineEdit(w);
-    editOut->setPlaceholderText("e.g. KEY_F1 or KEY_LEFTCTRL+KEY_Z");
-    QObject::connect(comboOut, QOverload<int>::of(&QComboBox::currentIndexChanged), w,
-                     [comboOut, editOut](int) {
-                         editOut->setVisible(comboOut->currentData().toString() == "custom");
-                     });
-
-    selectButtonPreset(comboOut, editOut, act, keyVal);
-
-    hl->addWidget(comboOut, 1);
-    hl->addWidget(editOut, 1);
-    return w;
+    return {"key", txt};
 }
 
 } // namespace
@@ -413,18 +373,19 @@ public:
         stack_->setCurrentIndex(actionCombo_->currentIndex());
 
         // Side Buttons (right panel)
-        auto *btnGroup = new QGroupBox("Side Buttons", this);
+        auto *btnGroup = new QGroupBox("Side Buttons (Override for This App)", this);
         auto *btnForm = new QFormLayout(btnGroup);
-        btnForm->addRow("Back (BTN_SIDE):",
-                        buildSideButtonControls(btnGroup, true,
-                                                rule.value("btn_side_action").toString("default"),
-                                                rule.value("btn_side_key").toString(),
-                                                btnSideCombo_, btnSideEdit_));
-        btnForm->addRow("Forward (BTN_EXTRA):",
-                        buildSideButtonControls(btnGroup, true,
-                                                rule.value("btn_extra_action").toString("default"),
-                                                rule.value("btn_extra_key").toString(),
-                                                btnExtraCombo_, btnExtraEdit_));
+        btnSideCombo_ = buildEditableShortcutCombo(
+            btnGroup, true,
+            rule.value("btn_side_action").toString("default"),
+            rule.value("btn_side_key").toString());
+        btnForm->addRow("Back (BTN_SIDE):", btnSideCombo_);
+
+        btnExtraCombo_ = buildEditableShortcutCombo(
+            btnGroup, true,
+            rule.value("btn_extra_action").toString("default"),
+            rule.value("btn_extra_key").toString());
+        btnForm->addRow("Forward (BTN_EXTRA):", btnExtraCombo_);
         panels->addWidget(btnGroup, 1);
         layout->addLayout(panels);
 
@@ -437,8 +398,8 @@ public:
     QJsonObject getRule() const {
         QString action = actionCombo_->currentData().toString();
         bool invert = (action == "modifier_wheel") ? modInvertCb_->isChecked() : fastInvertCb_->isChecked();
-        auto [sideAct, sideKey] = readButtonSelection(btnSideCombo_, btnSideEdit_);
-        auto [extraAct, extraKey] = readButtonSelection(btnExtraCombo_, btnExtraEdit_);
+        auto [sideAct, sideKey] = readAppButtonCombo(btnSideCombo_);
+        auto [extraAct, extraKey] = readAppButtonCombo(btnExtraCombo_);
         return QJsonObject{
             {"name", nameEdit_->text().trimmed()},
             {"classes", QJsonArray::fromStringList(splitCommaList(classesEdit_->text()))},
@@ -485,9 +446,7 @@ private:
     QLineEdit *keyLeftEdit_ = nullptr;
     QLineEdit *keyRightEdit_ = nullptr;
     QComboBox *btnSideCombo_ = nullptr;
-    QLineEdit *btnSideEdit_ = nullptr;
     QComboBox *btnExtraCombo_ = nullptr;
-    QLineEdit *btnExtraEdit_ = nullptr;
 };
 
 class SideScrollWindow : public QMainWindow {
@@ -539,10 +498,7 @@ private:
         form->setSpacing(6);
         windowLabel_ = new QLabel("-", group);
         windowLabel_->setWordWrap(true);
-        kdeLabel_ = new QLabel(readKdeButtonRebinds(), group);
-        kdeLabel_->setWordWrap(true);
         form->addRow("Active Window:", windowLabel_);
-        form->addRow("KDE Settings:", kdeLabel_);
         layout->addLayout(form);
 
         auto *btnRow = new QHBoxLayout();
@@ -569,7 +525,7 @@ private:
     }
 
     QGroupBox *buildDefaultGroup() {
-        auto *group = new QGroupBox("Global Defaults (All Other Apps)", this);
+        auto *group = new QGroupBox("Global Defaults (Synced with KDE Settings)", this);
         auto *form = new QFormLayout(group);
 
         auto *scrollRow = new QWidget(group);
@@ -584,12 +540,11 @@ private:
         scrollHl->addStretch();
         form->addRow("Side Scroll:", scrollRow);
 
-        form->addRow("Back (BTN_SIDE):",
-                     buildSideButtonControls(group, false, "passthrough", "",
-                                             defBtnSideCombo_, defBtnSideEdit_));
-        form->addRow("Forward (BTN_EXTRA):",
-                     buildSideButtonControls(group, false, "passthrough", "",
-                                             defBtnExtraCombo_, defBtnExtraEdit_));
+        defBtnSideCombo_ = buildEditableShortcutCombo(group, false, "passthrough", "");
+        form->addRow("Back (BTN_SIDE):", defBtnSideCombo_);
+
+        defBtnExtraCombo_ = buildEditableShortcutCombo(group, false, "passthrough", "");
+        form->addRow("Forward (BTN_EXTRA):", defBtnExtraCombo_);
         return group;
     }
 
@@ -794,12 +749,8 @@ private:
         multiplierSpin_->setValue(configData_.value("fast_scroll_multiplier").toInt(10));
         invertFastCb_->setChecked(configData_.value("invert_fast_scroll").toBool(false));
 
-        selectButtonPreset(defBtnSideCombo_, defBtnSideEdit_,
-                           configData_.value("default_btn_side_action").toString("passthrough"),
-                           configData_.value("default_btn_side_key").toString());
-        selectButtonPreset(defBtnExtraCombo_, defBtnExtraEdit_,
-                           configData_.value("default_btn_extra_action").toString("passthrough"),
-                           configData_.value("default_btn_extra_key").toString());
+        defBtnSideCombo_->setCurrentText(readKdeButtonRebind("ExtraButton1"));
+        defBtnExtraCombo_->setCurrentText(readKdeButtonRebind("ExtraButton2"));
 
         appRules_ = configData_.value("app_rules").toArray();
         refreshRulesTable();
@@ -809,17 +760,20 @@ private:
     }
 
     void saveAndApply() {
-        auto [defSideAct, defSideKey] = readButtonSelection(defBtnSideCombo_, defBtnSideEdit_);
-        auto [defExtraAct, defExtraKey] = readButtonSelection(defBtnExtraCombo_, defBtnExtraEdit_);
+        writeKdeButtonRebind("ExtraButton1", defBtnSideCombo_->currentText().trimmed());
+        writeKdeButtonRebind("ExtraButton2", defBtnExtraCombo_->currentText().trimmed());
+        QDBusInterface kwin("org.kde.KWin", "/KWin", "org.kde.KWin", QDBusConnection::sessionBus());
+        kwin.call("reconfigure");
+
         QJsonObject updated{
             {"device_vendor", configData_.value("device_vendor").toString("")},
             {"device_product", configData_.value("device_product").toString("")},
             {"fast_scroll_multiplier", multiplierSpin_->value()},
             {"invert_fast_scroll", invertFastCb_->isChecked()},
-            {"default_btn_side_action", defSideAct},
-            {"default_btn_side_key", defSideKey},
-            {"default_btn_extra_action", defExtraAct},
-            {"default_btn_extra_key", defExtraKey},
+            {"default_btn_side_action", "passthrough"},
+            {"default_btn_side_key", ""},
+            {"default_btn_extra_action", "passthrough"},
+            {"default_btn_extra_key", ""},
             {"app_rules", appRules_},
             {"passthrough_classes", passClasses_->items()},
             {"passthrough_titles", passTitles_->items()},
@@ -854,16 +808,13 @@ private:
     QLabel *modeLabel_ = nullptr;
     QLabel *deviceLabel_ = nullptr;
     QLabel *windowLabel_ = nullptr;
-    QLabel *kdeLabel_ = nullptr;
     QPushButton *addLastProfileBtn_ = nullptr;
     QPushButton *addLastPassBtn_ = nullptr;
 
     QSpinBox *multiplierSpin_ = nullptr;
     QCheckBox *invertFastCb_ = nullptr;
     QComboBox *defBtnSideCombo_ = nullptr;
-    QLineEdit *defBtnSideEdit_ = nullptr;
     QComboBox *defBtnExtraCombo_ = nullptr;
-    QLineEdit *defBtnExtraEdit_ = nullptr;
     QTableWidget *rulesTable_ = nullptr;
     PatternListWidget *passClasses_ = nullptr;
     PatternListWidget *passTitles_ = nullptr;

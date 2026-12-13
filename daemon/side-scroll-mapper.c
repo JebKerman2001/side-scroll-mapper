@@ -289,6 +289,20 @@ static const KeyEntry KEY_MAP[] = {
     {"KEY_P", KEY_P}, {"KEY_Q", KEY_Q}, {"KEY_R", KEY_R}, {"KEY_S", KEY_S}, {"KEY_T", KEY_T},
     {"KEY_U", KEY_U}, {"KEY_V", KEY_V}, {"KEY_W", KEY_W}, {"KEY_X", KEY_X}, {"KEY_Y", KEY_Y},
     {"KEY_Z", KEY_Z},
+    {"KEY_CTRL", KEY_LEFTCTRL},
+    {"KEY_CONTROL", KEY_LEFTCTRL},
+    {"KEY_ALT", KEY_LEFTALT},
+    {"KEY_SHIFT", KEY_LEFTSHIFT},
+    {"KEY_META", KEY_LEFTMETA},
+    {"KEY_SUPER", KEY_LEFTMETA},
+    {"KEY_WIN", KEY_LEFTMETA},
+    {"KEY_INS", KEY_INSERT},
+    {"KEY_DEL", KEY_DELETE},
+    {"KEY_PGUP", KEY_PAGEUP},
+    {"KEY_PGDN", KEY_PAGEDOWN},
+    {"KEY_PGDOWN", KEY_PAGEDOWN},
+    {"KEY_RETURN", KEY_ENTER},
+    {"KEY_ESCAPE", KEY_ESC},
 };
 
 static uint16_t lookup_keycode(const char *raw) {
