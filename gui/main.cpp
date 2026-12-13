@@ -15,13 +15,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeySequence>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -112,8 +116,8 @@ const QStringList SHORTCUT_PRESETS = {
     "Alt+Right",
     "Ctrl+Shift+Tab",
     "Ctrl+Tab",
-    "Mute",
-    "PlayPause",
+    "Volume Mute",
+    "Media Play",
 };
 
 QString formatButtonSummary(const QJsonObject &rule, const QString &prefix) {
@@ -128,49 +132,76 @@ QString formatButtonSummary(const QJsonObject &rule, const QString &prefix) {
     return "Global default";
 }
 
-QComboBox *buildEditableShortcutCombo(QWidget *parent, bool isAppProfile,
-                                      const QString &act, const QString &keyVal) {
-    auto *combo = new QComboBox(parent);
-    combo->setEditable(true);
-    combo->setInsertPolicy(QComboBox::NoInsert);
-    if (isAppProfile) {
-        combo->addItem("(Global Default)");
-    } else {
-        combo->addItem("");
-    }
-    combo->addItems(SHORTCUT_PRESETS);
-    if (isAppProfile) {
-        combo->addItem("Disabled");
-    }
-    if (auto *le = combo->lineEdit()) {
-        le->setClearButtonEnabled(true);
-        le->setPlaceholderText(isAppProfile
-                                   ? "Type shortcut (e.g. Ctrl+Z, F1) or leave (Global Default)"
-                                   : "Type shortcut (e.g. Shift+Ins, Ctrl+C) or leave empty");
-    }
-
-    if (isAppProfile) {
-        if (act == "disabled") combo->setCurrentText("Disabled");
-        else if (act == "key" && !keyVal.trimmed().isEmpty()) combo->setCurrentText(keyVal.trimmed());
-        else combo->setCurrentText("(Global Default)");
-    } else {
-        combo->setCurrentText(keyVal.trimmed());
-    }
-    return combo;
-}
-
-std::pair<QString, QString> readAppButtonCombo(const QComboBox *combo) {
-    QString txt = combo->currentText().trimmed();
-    if (txt.isEmpty() || txt.compare("(Global Default)", Qt::CaseInsensitive) == 0) {
-        return {"default", ""};
-    }
-    if (txt.compare("Disabled", Qt::CaseInsensitive) == 0) {
-        return {"disabled", ""};
-    }
-    return {"key", txt};
-}
-
 } // namespace
+
+class ShortcutRecorderWidget : public QWidget {
+public:
+    explicit ShortcutRecorderWidget(bool allowDisable, QWidget *parent = nullptr)
+        : QWidget(parent), allowDisable_(allowDisable) {
+        auto *hl = new QHBoxLayout(this);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(6);
+
+        edit_ = new QKeySequenceEdit(this);
+        edit_->setMaximumSequenceLength(1);
+        edit_->setClearButtonEnabled(true);
+        hl->addWidget(edit_, 1);
+
+        auto *presetBtn = new QPushButton("Presets", this);
+        auto *menu = new QMenu(presetBtn);
+        for (const QString &p : SHORTCUT_PRESETS) {
+            menu->addAction(p, this, [this, p]() {
+                if (disableCb_) disableCb_->setChecked(false);
+                edit_->setKeySequence(QKeySequence::fromString(p, QKeySequence::PortableText));
+            });
+        }
+        menu->addSeparator();
+        menu->addAction("Clear", this, [this]() {
+            if (disableCb_) disableCb_->setChecked(false);
+            edit_->clear();
+        });
+        presetBtn->setMenu(menu);
+        hl->addWidget(presetBtn);
+
+        if (allowDisable_) {
+            disableCb_ = new QCheckBox("Disable", this);
+            connect(disableCb_, &QCheckBox::toggled, edit_, &QWidget::setDisabled);
+            connect(disableCb_, &QCheckBox::toggled, presetBtn, &QWidget::setDisabled);
+            hl->addWidget(disableCb_);
+        }
+    }
+
+    void setValue(const QString &action, const QString &key) {
+        if (disableCb_) {
+            disableCb_->setChecked(action == "disabled");
+        }
+        if (action == "disabled" || key.trimmed().isEmpty()) {
+            edit_->clear();
+        } else {
+            edit_->setKeySequence(QKeySequence::fromString(key.trimmed(), QKeySequence::PortableText));
+        }
+    }
+
+    QString shortcutText() const {
+        return edit_->keySequence().toString(QKeySequence::PortableText).trimmed();
+    }
+
+    std::pair<QString, QString> appRuleValue() const {
+        if (disableCb_ && disableCb_->isChecked()) {
+            return {"disabled", ""};
+        }
+        QString s = shortcutText();
+        if (s.isEmpty()) {
+            return {"default", ""};
+        }
+        return {"key", s};
+    }
+
+private:
+    bool allowDisable_ = false;
+    QKeySequenceEdit *edit_ = nullptr;
+    QCheckBox *disableCb_ = nullptr;
+};
 
 class PatternListWidget : public QWidget {
 public:
@@ -373,19 +404,17 @@ public:
         stack_->setCurrentIndex(actionCombo_->currentIndex());
 
         // Side Buttons (right panel)
-        auto *btnGroup = new QGroupBox("Side Buttons (Override for This App)", this);
+        auto *btnGroup = new QGroupBox("Side Buttons (Click Box & Press Keys)", this);
         auto *btnForm = new QFormLayout(btnGroup);
-        btnSideCombo_ = buildEditableShortcutCombo(
-            btnGroup, true,
-            rule.value("btn_side_action").toString("default"),
-            rule.value("btn_side_key").toString());
-        btnForm->addRow("Back (BTN_SIDE):", btnSideCombo_);
+        btnSideRec_ = new ShortcutRecorderWidget(true, btnGroup);
+        btnSideRec_->setValue(rule.value("btn_side_action").toString("default"),
+                              rule.value("btn_side_key").toString());
+        btnForm->addRow("Back (BTN_SIDE):", btnSideRec_);
 
-        btnExtraCombo_ = buildEditableShortcutCombo(
-            btnGroup, true,
-            rule.value("btn_extra_action").toString("default"),
-            rule.value("btn_extra_key").toString());
-        btnForm->addRow("Forward (BTN_EXTRA):", btnExtraCombo_);
+        btnExtraRec_ = new ShortcutRecorderWidget(true, btnGroup);
+        btnExtraRec_->setValue(rule.value("btn_extra_action").toString("default"),
+                               rule.value("btn_extra_key").toString());
+        btnForm->addRow("Forward (BTN_EXTRA):", btnExtraRec_);
         panels->addWidget(btnGroup, 1);
         layout->addLayout(panels);
 
@@ -398,8 +427,8 @@ public:
     QJsonObject getRule() const {
         QString action = actionCombo_->currentData().toString();
         bool invert = (action == "modifier_wheel") ? modInvertCb_->isChecked() : fastInvertCb_->isChecked();
-        auto [sideAct, sideKey] = readAppButtonCombo(btnSideCombo_);
-        auto [extraAct, extraKey] = readAppButtonCombo(btnExtraCombo_);
+        auto [sideAct, sideKey] = btnSideRec_->appRuleValue();
+        auto [extraAct, extraKey] = btnExtraRec_->appRuleValue();
         return QJsonObject{
             {"name", nameEdit_->text().trimmed()},
             {"classes", QJsonArray::fromStringList(splitCommaList(classesEdit_->text()))},
@@ -445,8 +474,8 @@ private:
     QCheckBox *fastInvertCb_ = nullptr;
     QLineEdit *keyLeftEdit_ = nullptr;
     QLineEdit *keyRightEdit_ = nullptr;
-    QComboBox *btnSideCombo_ = nullptr;
-    QComboBox *btnExtraCombo_ = nullptr;
+    ShortcutRecorderWidget *btnSideRec_ = nullptr;
+    ShortcutRecorderWidget *btnExtraRec_ = nullptr;
 };
 
 class SideScrollWindow : public QMainWindow {
@@ -476,32 +505,37 @@ public:
 private:
     QGroupBox *buildStatusGroup() {
         auto *group = new QGroupBox("Live Status & Service", this);
+        group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto *layout = new QVBoxLayout(group);
-        layout->setSpacing(8);
+        layout->setContentsMargins(12, 14, 12, 12);
+        layout->setSpacing(10);
 
         auto *topRow = new QHBoxLayout();
+        topRow->setSpacing(8);
         serviceLabel_ = new QLabel("unknown", group);
         modeLabel_ = new QLabel("unknown", group);
         deviceLabel_ = new QLabel("unknown", group);
         topRow->addWidget(new QLabel("<b>Service:</b>", group));
         topRow->addWidget(serviceLabel_);
-        topRow->addSpacing(18);
-        topRow->addWidget(new QLabel("<b>Active Mode:</b>", group));
+        topRow->addSpacing(16);
+        topRow->addWidget(new QLabel("<b>Mode:</b>", group));
         topRow->addWidget(modeLabel_);
-        topRow->addSpacing(18);
+        topRow->addSpacing(16);
         topRow->addWidget(new QLabel("<b>Mouse:</b>", group));
         topRow->addWidget(deviceLabel_);
         topRow->addStretch();
         layout->addLayout(topRow);
 
-        auto *form = new QFormLayout();
-        form->setSpacing(6);
+        auto *winRow = new QHBoxLayout();
+        winRow->setSpacing(8);
+        winRow->addWidget(new QLabel("<b>Active Window:</b>", group));
         windowLabel_ = new QLabel("-", group);
-        windowLabel_->setWordWrap(true);
-        form->addRow("Active Window:", windowLabel_);
-        layout->addLayout(form);
+        windowLabel_->setWordWrap(false);
+        winRow->addWidget(windowLabel_, 1);
+        layout->addLayout(winRow);
 
         auto *btnRow = new QHBoxLayout();
+        btnRow->setSpacing(8);
         for (const auto &[label, act] :
              {std::pair{"Start", "start"}, std::pair{"Stop", "stop"}, std::pair{"Restart", "restart"}}) {
             auto *btn = new QPushButton(label, group);
@@ -525,8 +559,11 @@ private:
     }
 
     QGroupBox *buildDefaultGroup() {
-        auto *group = new QGroupBox("Global Defaults (Synced with KDE Settings)", this);
+        auto *group = new QGroupBox("Global Defaults (Synced with KDE Settings — Click Box & Press Keys)", this);
+        group->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto *form = new QFormLayout(group);
+        form->setContentsMargins(12, 14, 12, 12);
+        form->setSpacing(8);
 
         auto *scrollRow = new QWidget(group);
         auto *scrollHl = new QHBoxLayout(scrollRow);
@@ -540,11 +577,11 @@ private:
         scrollHl->addStretch();
         form->addRow("Side Scroll:", scrollRow);
 
-        defBtnSideCombo_ = buildEditableShortcutCombo(group, false, "passthrough", "");
-        form->addRow("Back (BTN_SIDE):", defBtnSideCombo_);
+        defBtnSideRec_ = new ShortcutRecorderWidget(false, group);
+        form->addRow("Back (BTN_SIDE):", defBtnSideRec_);
 
-        defBtnExtraCombo_ = buildEditableShortcutCombo(group, false, "passthrough", "");
-        form->addRow("Forward (BTN_EXTRA):", defBtnExtraCombo_);
+        defBtnExtraRec_ = new ShortcutRecorderWidget(false, group);
+        form->addRow("Forward (BTN_EXTRA):", defBtnExtraRec_);
         return group;
     }
 
@@ -727,7 +764,13 @@ private:
         deviceLabel_->setText(obj.value("device").toString("disconnected"));
         QString cls = obj.value("class").toString();
         QString cap = obj.value("caption").toString();
-        windowLabel_->setText((cls.isEmpty() ? "-" : cls) + "  |  " + (cap.isEmpty() ? "-" : cap));
+        QString fullWin = (cls.isEmpty() ? "-" : cls) + "  |  " + (cap.isEmpty() ? "-" : cap);
+        windowLabel_->setToolTip(fullWin);
+        if (fullWin.length() > 75) {
+            windowLabel_->setText(fullWin.left(72) + "...");
+        } else {
+            windowLabel_->setText(fullWin);
+        }
 
         QString low = cls.toLower();
         if (!cls.isEmpty() && !low.contains("side-scroll-gui") && !low.contains("side-scroll-mapper")) {
@@ -749,8 +792,8 @@ private:
         multiplierSpin_->setValue(configData_.value("fast_scroll_multiplier").toInt(10));
         invertFastCb_->setChecked(configData_.value("invert_fast_scroll").toBool(false));
 
-        defBtnSideCombo_->setCurrentText(readKdeButtonRebind("ExtraButton1"));
-        defBtnExtraCombo_->setCurrentText(readKdeButtonRebind("ExtraButton2"));
+        defBtnSideRec_->setValue("key", readKdeButtonRebind("ExtraButton1"));
+        defBtnExtraRec_->setValue("key", readKdeButtonRebind("ExtraButton2"));
 
         appRules_ = configData_.value("app_rules").toArray();
         refreshRulesTable();
@@ -760,8 +803,8 @@ private:
     }
 
     void saveAndApply() {
-        writeKdeButtonRebind("ExtraButton1", defBtnSideCombo_->currentText().trimmed());
-        writeKdeButtonRebind("ExtraButton2", defBtnExtraCombo_->currentText().trimmed());
+        writeKdeButtonRebind("ExtraButton1", defBtnSideRec_->shortcutText());
+        writeKdeButtonRebind("ExtraButton2", defBtnExtraRec_->shortcutText());
         QDBusInterface kwin("org.kde.KWin", "/KWin", "org.kde.KWin", QDBusConnection::sessionBus());
         kwin.call("reconfigure");
 
@@ -813,8 +856,8 @@ private:
 
     QSpinBox *multiplierSpin_ = nullptr;
     QCheckBox *invertFastCb_ = nullptr;
-    QComboBox *defBtnSideCombo_ = nullptr;
-    QComboBox *defBtnExtraCombo_ = nullptr;
+    ShortcutRecorderWidget *defBtnSideRec_ = nullptr;
+    ShortcutRecorderWidget *defBtnExtraRec_ = nullptr;
     QTableWidget *rulesTable_ = nullptr;
     PatternListWidget *passClasses_ = nullptr;
     PatternListWidget *passTitles_ = nullptr;

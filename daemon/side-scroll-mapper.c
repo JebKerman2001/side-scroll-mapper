@@ -303,6 +303,10 @@ static const KeyEntry KEY_MAP[] = {
     {"KEY_PGDOWN", KEY_PAGEDOWN},
     {"KEY_RETURN", KEY_ENTER},
     {"KEY_ESCAPE", KEY_ESC},
+    {"KEY_VOLUMEMUTE", KEY_MUTE},
+    {"KEY_MEDIAPLAY", KEY_PLAYPAUSE},
+    {"KEY_MEDIATOGGLEPLAYPAUSE", KEY_PLAYPAUSE},
+    {"KEY_BACKTAB", KEY_TAB},
 };
 
 static uint16_t lookup_keycode(const char *raw) {
@@ -316,7 +320,8 @@ static uint16_t lookup_keycode(const char *raw) {
         memcpy(buf, "KEY_", 4);
         idx = 4;
     }
-    for (size_t i = 0; i < len; i++) {
+    for (size_t i = 0; i < len && idx < sizeof(buf) - 1; i++) {
+        if (raw[i] == ' ' || raw[i] == '/') continue;
         buf[idx++] = (char)toupper((unsigned char)raw[i]);
     }
     buf[idx] = '\0';
